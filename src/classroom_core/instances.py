@@ -55,17 +55,18 @@ def copy_rows(database, product, snapshot):
     database.execute('ATTACH DATABASE ? AS alt', (str(snapshot),))
     tables = MATERIAL if product == 'material' else CLASSROOM
     for table in (*tables, 'teacher_settings'):
-        columns = [row[1] for row in database.execute(f'PRAGMA main.table_info({table})')]
-        old = [row[1] for row in database.execute(f'PRAGMA alt.table_info({table})')]
+        # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
+        columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
+        old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]
         if set(columns) != set(old):
             raise RuntimeError(f'Abweichende Spalten: {table}')
-        names = ','.join(columns)
+        names = '","'.join(columns)
         condition = ''
         if table == 'teacher_settings':
             condition = ' WHERE ' + ('NOT ' if product == 'material' else '') + CLASSROOM_SETTING
-        source = f'SELECT {names} FROM alt.{table}{condition}'
-        database.execute(f'INSERT INTO main.{table} ({names}) {source}')
-        if database.execute(f'{source} EXCEPT SELECT {names} FROM main.{table}').fetchone():
+        source = f'SELECT "{names}" FROM alt."{table}"{condition}'
+        database.execute(f'INSERT INTO main."{table}" ("{names}") {source}')
+        if database.execute(f'{source} EXCEPT SELECT "{names}" FROM main."{table}"').fetchone():
             raise RuntimeError(f'Unvollständige Übernahme: {table}')
 
 

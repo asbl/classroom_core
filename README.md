@@ -27,6 +27,11 @@ register_learning_routes(app)
 `register_learning_routes` ergänzt die Codeverwaltung (`/api/admin/codes`),
 Lehrkraftansicht (`/lehrkraft/`), Events, xAPI und UserStorage. Nur in einer
 Anwendung mit vertrauenswürdigem Proxy, HTTPS und eigenen Secrets aktivieren.
+Hinter einem Proxy, der `X-Real-IP` garantiert überschreibt, zusätzlich
+`OM_TRUST_PROXY=1` setzen — nur dann wird der Header für Rate-Limits vertraut
+(sonst zählt die direkte Peer-Adresse, damit der Header nicht täuschen kann).
+Die Lehrkraft-Routen sind per Origin-Check (CSRF) und Security-Headern gehärtet;
+LTI-Starts sind über single-use Nonces gegen Replay geschützt.
 Alternativ die Module `codes`, `stats`, `classroom_basis` und `diagnose` direkt
 nutzen. `lti.register_lti` ist optional. Ein Prozess pro SQLite-Datenbank.
 

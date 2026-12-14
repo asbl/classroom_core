@@ -27,7 +27,7 @@ import bcrypt
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import codes, totp
+from . import codes, security, totp
 from .config import Settings
 from .stats import klassen_name, code_rows, done_einsaetze, done_marks, err_codes, fehler_hotspots, load_manifest, lokalzeit, manifest_index, nutzungs_stats, set_overview, task_stats
 
@@ -56,8 +56,8 @@ def _bremse(app) -> totp.Bremse:
 
 
 def _client_key(request: Request) -> str:
-    # nginx setzt X-Real-IP; die App lauscht nur auf 127.0.0.1 hinter nginx.
-    return request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
+    # X-Real-IP nur bei explizit vertrauenswürdigem Proxy (OM_TRUST_PROXY=1) — siehe security.py.
+    return security.client_key(request)
 
 
 async def _password_ok(app, password: str) -> bool:
@@ -127,6 +127,10 @@ a:hover { text-decoration-thickness: 2px; }
 .brand span { color: var(--muted); font-weight: 400; }
 nav { margin-left: auto; display: flex; flex-wrap: wrap; gap: 1.1rem; font-size: .93rem; }
 nav a { text-decoration: none; color: var(--muted); padding-bottom: .15rem; }
+nav .logout-form { display: inline; margin: 0; }
+nav .logout-form button { background: none; border: 0; padding: 0; font: inherit;
+  color: var(--muted); cursor: pointer; text-decoration: none; }
+nav .logout-form button:hover { color: var(--ink); text-decoration: underline; }
 nav a:hover { color: var(--ink); text-decoration: underline; }
 nav a[aria-current="page"] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -.12em 0 var(--ink); }
 
@@ -275,7 +279,9 @@ def _page(title: str, body: str, active: str = "") -> str:
     nav += ("<details class='mehr'><summary>Mehr</summary><div class='mehr-inhalt'>"
             "<a href='/lehrkraft/2fa/einrichten'>Zwei-Faktor</a>"
             "<a href='/lehrkraft/export.csv'>CSV-Export</a>"
-            "</div></details><a href='/lehrkraft/logout'>Abmelden</a>")
+            "</div></details>"
+            "<form method='post' action='/lehrkraft/logout' class='logout-form'>"
+            "<button type='submit'>Abmelden</button></form>")
     return ("<!doctype html><html lang='de'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>"
             f"<title>{html.escape(title)}</title>"

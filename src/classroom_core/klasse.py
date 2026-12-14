@@ -99,13 +99,18 @@ def standard_stunde(stunden: list[dict], heute: str) -> str:
     return stunden[0]["key"] if stunden else ""
 
 
+def _like_escape(s: str) -> str:
+    """LIKE-Wildcards im Suchmuster neutralisieren (Queries nutzen ESCAPE '\\')."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def fehler_je_set(db: sqlite3.Connection, klasse: str, typ: str) -> dict[str, int]:
     """{set_id: Anzahl Fehlversuche dieses Typs} über alle nicht gesperrten Codes der Klasse."""
     out: dict[str, int] = {}
     for set_id, data_json in db.execute(
             "SELECT e.set_id, e.data FROM events e JOIN codes c ON c.id = e.code_id"
-            " WHERE e.type = 'task' AND c.revoked = 0 AND c.klasse = ? AND e.data LIKE ?",
-            (klasse, f'%"{typ}"%')):
+            " WHERE e.type = 'task' AND c.revoked = 0 AND c.klasse = ? AND e.data LIKE ? ESCAPE '\\'",
+            (klasse, f'%"{_like_escape(typ)}"%')):
         try:
             d = json.loads(data_json)
         except ValueError:
@@ -170,8 +175,8 @@ def foerder_entfernen(db: sqlite3.Connection, foerder_id: int) -> bool:
 
 def hatte_fehler(db: sqlite3.Connection, code_id: int, typ: str) -> bool:
     for (data_json,) in db.execute(
-            "SELECT data FROM events WHERE code_id = ? AND type = 'task' AND data LIKE ?",
-            (code_id, f'%"{typ}"%')):
+            "SELECT data FROM events WHERE code_id = ? AND type = 'task' AND data LIKE ? ESCAPE '\\'",
+            (code_id, f'%"{_like_escape(typ)}"%')):
         try:
             d = json.loads(data_json)
         except ValueError:

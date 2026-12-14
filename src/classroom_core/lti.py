@@ -22,7 +22,7 @@ from . import lti_core
 from .codes import code_for_lti, is_valid_format, verify_code
 from .config import school_year
 from .klasse import einstellungen
-from .lti_core import JwksCache, LaunchError, LEARNER, TEACHER, ANONYMOUS, verify_launch, open_sealed, seal
+from .lti_core import JwksCache, LaunchError, LEARNER, TEACHER, ANONYMOUS, NonceStore, verify_launch, open_sealed, seal
 from .stats import school_year_end
 
 LOG = logging.getLogger("online-material.lti")
@@ -107,6 +107,14 @@ def register_lti(app: FastAPI, classroom=None) -> None:
         except LaunchError as failure:
             LOG.info("launch refused: code=%s issuer=%s", failure.code, sealed.issuer)
             return _page("Start nicht möglich", "<p>Der Start konnte nicht geprüft werden.</p>", status=failure.status)
+        store = getattr(app.state, "lti_nonces", None)
+        if store is None:
+            store = app.state.lti_nonces = NonceStore()
+        if not store.consume(sealed.nonce):
+            LOG.info("launch refused: nonce bereits verwendet")
+            return _page("Start nicht möglich",
+                         "<p>Dieser Start wurde bereits verwendet — bitte in Moodle neu starten.</p>",
+                         status=401)
         if (launch.custom or {}).get('classroom') and (classroom is None or settings.product not in ('legacy', 'classroom')):
             return _page('Start nicht möglich', '<p>Kein Classroom-Zugang auf dieser Instanz.</p>', status=400)
         if launch.mode == LEARNER:

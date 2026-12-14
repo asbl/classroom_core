@@ -85,6 +85,27 @@ def _encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
+class NonceStore:
+    """Einmalige LTI-Nonces (nur im Arbeitsspeicher, TTL-bereinigt).
+
+    LTI 1.3 verlangt, dass jede `nonce` nur einmal angenommen wird: ein abgefangenes
+    (state, id_token)-Paar darf nicht innerhalb der State-TTL erneut eingespielt werden.
+    """
+
+    def __init__(self, ttl_seconds: int = 300):
+        self._ttl = ttl_seconds
+        self._used: dict[str, float] = {}
+
+    def consume(self, nonce: str, now: float | None = None) -> bool:
+        """True, wenn die Nonce neu ist (und jetzt als verbraucht gilt), sonst False."""
+        now = now if now is not None else time.time()
+        self._used = {n: exp for n, exp in self._used.items() if exp > now}
+        if nonce in self._used:
+            return False
+        self._used[nonce] = now + self._ttl
+        return True
+
+
 def _decode(token: str) -> bytes:
     return base64.urlsafe_b64decode(token.encode() + b"=" * (-len(token) % 4))
 

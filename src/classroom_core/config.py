@@ -128,7 +128,7 @@ class Settings:
         if product != 'legacy' and _env('OM_EXTRA_BASE_URLS'):
             raise RuntimeError('Getrennte Instanzen erlauben keine zusätzlichen Domains')
         default_url = DEFAULT_BASE_URL
-        return cls(
+        settings = cls(
             product=product,
             base_url=(_env("OM_BASE_URL") or default_url).rstrip("/"),
             extra_base_urls=tuple(u.strip().rstrip("/") for u in _env("OM_EXTRA_BASE_URLS").split(",") if u.strip()),
@@ -145,3 +145,9 @@ class Settings:
             lti_platforms=lti_platforms,
             teacher_api_token=_env("TEACHER_API_TOKEN"),
         )
+        # LTI 1.3 über plain HTTP wäre angreifbar (id_token im Klartext-POST): nur HTTPS erlauben
+        # (lokale Entwicklung auf localhost/127.0.0.1 ausgenommen).
+        if settings.lti_configured and not settings.base_url.startswith("https://") \
+                and "localhost" not in settings.base_url and "127.0.0.1" not in settings.base_url:
+            raise RuntimeError('LTI 1.3 benötigt HTTPS für OM_BASE_URL')
+        return settings

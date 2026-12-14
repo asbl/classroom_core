@@ -67,8 +67,8 @@ def register_learning_routes(app: FastAPI) -> None:
     async def einrichten_post(request: Request):
         return await teacher.einrichten(request, app)
 
-    @app.get("/lehrkraft/logout")
-    async def logout_get(request: Request):
+    @app.post("/lehrkraft/logout")
+    async def logout_post(request: Request):
         return teacher.logout(request, app)
 
     @app.get("/lehrkraft/export.csv")
@@ -164,6 +164,10 @@ def register_learning_routes(app: FastAPI) -> None:
     @app.get("/lehrkraft/api/uebersicht")
     async def lehrkraft_api_uebersicht(request: Request):
         return teacher.api_uebersicht(request, app)
+
+    from . import security
+    security.csrf_middleware(app, ("/lehrkraft",))
+    security.html_header_middleware(app, ("/lehrkraft",))
 
     from . import xapi
 

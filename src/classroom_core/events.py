@@ -1,0 +1,101 @@
+"""POST /api/events — Events der Lernapps (core/report.js) entgegennehmen.
+
+Auth: Header `X-Code` (fetch-Flush) oder Feld `code` im Body (pagehide-Beacon — Beacons erlauben
+keine Header). Body: {events: [{v, id, ts, type, set, stunde, data}], code?}. Antwort:
+{accepted, duplicate, rejected}, bei receipts=true zusätzlich ein Status pro Position in Eingabereihenfolge.
+Unbekannter/abgelaufener Code -> 401. Der Code steht nie in der URL und
+wird nicht geloggt (uvicorn ohne Access-Log, nginx ohne $args).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+from .codes import is_valid_format, verify_code
+from .diagnose import gueltiges_event as diagnose_gueltig
+from .feedback import gueltiges_event as feedback_gueltig
+from .config import Settings
+from .manifest import einsatz_teile
+
+ALLOWED_TYPES = {"task", "round", "session", "open", "diagnose", "feedback"}   # diagnose: Selbstdiagnose (app/diagnose.py), feedback: Material-Feedback (app/feedback.py)
+MAX_EVENTS = 1000
+MAX_DATA_BYTES = 16 * 1024
+MAX_TS_SKEW = 86400  # Client-Uhr darf einen Tag abweichen
+
+
+def _valid_event(e) -> bool:
+    if not isinstance(e, dict) or type(e.get("v")) is not int or e["v"] != 1:
+        return False
+    if not isinstance(e.get("id"), str) or not 1 <= len(e["id"]) <= 64:
+        return False
+    ts = e.get("ts")
+    if type(ts) is not int or ts < 0 or ts > int(datetime.now(timezone.utc).timestamp()) + MAX_TS_SKEW:
+        return False
+    if not isinstance(e.get("type"), str) or e["type"] not in ALLOWED_TYPES:
+        return False
+    if not isinstance(e.get("data"), dict):
+        return False
+    if e["type"] == "diagnose" and not diagnose_gueltig(e["data"]):
+        return False
+    if e["type"] == "feedback" and not feedback_gueltig(e["data"]):
+        return False
+    stunde, set_id = e.get("stunde"), e.get("set")
+    if stunde is not None and (not isinstance(stunde, str) or len(stunde) > 128):
+        return False
+    if set_id is not None:
+        if not isinstance(set_id, str):
+            return False
+        einsatz, set_id = einsatz_teile(set_id)
+        if len(set_id) > 128 or (einsatz and einsatz != stunde):
+            return False
+    try:
+        # allow_nan=False: NaN/Infinity (Pythons json liest sie) gar nicht erst speichern.
+        for text in (e["id"], stunde, set_id):
+            if text is not None:
+                text.encode("utf-8")
+        return len(json.dumps(e["data"], ensure_ascii=False, allow_nan=False).encode("utf-8")) <= MAX_DATA_BYTES
+    except (ValueError, RecursionError):
+        return False
+
+
+async def post_events(request: Request, settings: Settings, db: sqlite3.Connection) -> JSONResponse:
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        return JSONResponse({"detail": "Body ist kein JSON."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"detail": "JSON-Objekt erwartet."}, status_code=400)
+    code = request.headers.get("X-Code") or body.get("code")
+    if not isinstance(code, str) or not is_valid_format(code):
+        return JSONResponse({"detail": "Code fehlt oder ist ungültig."}, status_code=401)
+    who = verify_code(db, code, settings.code_pepper)
+    if not who:
+        return JSONResponse({"detail": "Unbekannter oder abgelaufener Code."}, status_code=401)
+
+    events = body.get("events")
+    if not isinstance(events, list) or not events or len(events) > MAX_EVENTS:
+        return JSONResponse({"detail": "events muss eine nicht leere Liste (max. 1000) sein."}, status_code=400)
+    received = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    receipts = []
+    with db:   # ein Commit am Ende, Rollback bei Fehlern — keine halben Transaktionen offen lassen
+        for e in events:
+            if not _valid_event(e):
+                receipts.append("rejected")
+                continue
+            cur = db.execute(
+                "INSERT OR IGNORE INTO events(event_id, code_id, ts, received, type, set_id, stunde, data)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (e["id"], who["id"], e["ts"], received, e["type"],
+                 einsatz_teile(e["set"])[1] if e.get("set") else e.get("set"), e.get("stunde"),
+                 json.dumps(e["data"], ensure_ascii=False)),
+            )
+            receipts.append("accepted" if cur.rowcount else "duplicate")
+    result = {status: receipts.count(status) for status in ("accepted", "duplicate", "rejected")}
+    if body.get("receipts") is True:
+        result["receipts"] = receipts
+    return JSONResponse(result)

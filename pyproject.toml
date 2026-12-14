@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "classroom-core"
+version = "0.1.0"
+requires-python = ">=3.12"
+readme = "README.md"
+license = "Apache-2.0"
+dependencies = ["fastapi", "cryptography", "bcrypt", "httpx", "PyJWT[crypto]", "python-multipart", "segno", "tzdata"]
+
+[project.optional-dependencies]
+test = ["pytest", "httpx"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false

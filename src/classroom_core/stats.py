@@ -1,0 +1,359 @@
+"""Auswertung der Events für das Lehrkraft-Dashboard (Plan Abschnitt 7) — reine Funktionen.
+
+Klassifikation wie in mathe-lernapps core/log.js:
+  ok && !hint  = ohne Hilfe richtig   (ok0)
+  ok && hint>0 = mit Hilfe richtig    (okHint)
+  !ok          = falsch (Lösung gezeigt)
+  rep == 1     = Wiederholungs-/Zusatzaufgabe danach (rep; rep_ok0 = dann ohne Hilfe gelöst)
+Zeit: Summe data.ms je Aufgabe + first/last ts. due-Vergleich: Event-ts gegen das `due`
+der Stunde aus dem veröffentlichten Manifest (webroot/<klasse>/manifest.json).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .manifest import app_stunde, einsatz_key, einsatz_teile, stunden_aliasse, stunden_id
+
+# Zeitangaben ohne Zone (Manifest-`due`, Anzeige im Dashboard) meinen Schulzeit.
+SCHULZEIT = ZoneInfo("Europe/Berlin")
+MAX_MS = 6 * 3600 * 1000   # eine Aufgabe zaehlt hoechstens 6 h — schuetzt die Summen vor Ausreissern
+
+
+def num(value, cap: int = MAX_MS) -> int:
+    """Zahl aus Client-Daten: nur endliche, nicht negative Zahlen, sonst 0; nach oben gekappt.
+    Die Events kommen von den SuS-Geraeten — ein kaputter Wert darf das Dashboard nicht sprengen."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return 0
+    return max(0, min(int(value), cap))
+
+
+# Anzeigenamen für Kennungen, die nicht „Klasse NN“ heißen sollen (Kurse der Oberstufe).
+# Muss zu KLASSEN_NAMEN in webroot/zeitstrahl.js passen.
+KLASSEN_NAMEN = {"klasse-12": "Q1 Informatik"}
+
+
+def klassen_name(klasse: str) -> str:
+    """'klasse-05' -> 'Klasse 05', 'klasse-12' -> 'Q1 Informatik'."""
+    return KLASSEN_NAMEN.get(klasse) or str(klasse or "").replace("klasse-", "Klasse ")
+
+
+def lokalzeit(ts: int, muster: str) -> str:
+    return datetime.fromtimestamp(ts, SCHULZEIT).strftime(muster)
+
+
+def load_manifest(webroot, klasse: str) -> dict | None:
+    path = Path(webroot) / klasse / "manifest.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) and data.get("schema") == 1 else None
+    except (OSError, ValueError):
+        return None
+
+
+def manifest_index(manifest: dict | None) -> dict:
+    """Ordnet (Stundenangabe, Set) eindeutig zu. Mehrdeutige Altangaben bleiben offen."""
+    exakt, alt = {}, {}
+    for stunde in (manifest or {}).get("stunden", []) or []:
+        sid = stunden_id(stunde)
+        for u in stunde.get("uebungen") or []:
+            set_id = u["set"]
+            meta = {"stunde": sid, "due": stunde.get("due"), "pflicht": bool(u.get("pflicht")),
+                    "titel": u.get("titel", set_id), "datum": stunde.get("datum") or "",
+                    "stundentitel": stunde.get("titel") or ""}
+            exakt.setdefault((sid, set_id), meta)
+            for angabe in {"", stunde.get("datum") or "", app_stunde(u.get("url") or ""), *stunden_aliasse(stunde)}:
+                kandidaten = alt.setdefault((angabe, set_id), {})
+                kandidaten.setdefault(sid, meta)
+    eindeutig = {key: next(iter(werte.values())) for key, werte in alt.items() if len(werte) == 1}
+    return {**eindeutig, **exakt}
+
+
+def done_einsaetze(done: dict, mindex: dict) -> dict:
+    """Häkchen älterer Apps nur übernehmen, wenn genau ein Einsatz passt."""
+    aus = {}
+    for key, wert in done.items():
+        stunde, set_id = einsatz_teile(key)
+        meta = mindex.get((stunde, set_id))
+        if not meta or not isinstance(wert, dict):
+            continue
+        aktuell = einsatz_key(meta["stunde"], set_id)
+        if aktuell not in aus or key == aktuell:
+            aus[aktuell] = wert
+    return aus
+
+
+def parse_due(due: str | None) -> int | None:
+    if not due:
+        return None
+    try:
+        moment = datetime.fromisoformat(due)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=SCHULZEIT)   # „23:59“ im Manifest ist deutsche Zeit
+    try:
+        return int(moment.timestamp())
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+ERR_RE = __import__("re").compile(r"[A-Z][A-Z0-9_]{0,39}")
+
+
+def err_codes(d) -> list:
+    """Fehlertypen eines LA.log-Satzes (engine.js `err`), nur gültige Kennungen (Client-Daten)."""
+    err = d.get("err")
+    return [e for e in err if isinstance(e, str) and ERR_RE.fullmatch(e)][:10] if isinstance(err, list) else []
+
+
+def task_stats(rows, mindex) -> dict:
+    """rows: [(ts, set_id, stunde, data-json-string)] der type='task'-Events eines Codes."""
+    s = {"n": 0, "ok0": 0, "okHint": 0, "wrong": 0, "rep": 0, "rep_ok0": 0,
+         "ms": 0, "first_ts": None, "last_ts": None, "in_time": 0, "late": 0, "no_due": 0,
+         "per_set": {}, "per_einsatz": {}}
+    for ts, set_id, stunde, data_json in rows:
+        try:
+            d = json.loads(data_json)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        ok = d.get("ok") is True or d.get("ok") == 1
+        hint = num(d.get("hint"), cap=1000)
+        rep = d.get("rep") == 1
+        ms = num(d.get("ms"))
+        s["n"] += 1
+        s["ms"] += ms
+        if ok and not hint:
+            s["ok0"] += 1
+            if rep:
+                s["rep_ok0"] += 1
+        elif ok:
+            s["okHint"] += 1
+        else:
+            s["wrong"] += 1
+        if rep:
+            s["rep"] += 1
+        s["first_ts"] = ts if s["first_ts"] is None else min(s["first_ts"], ts)
+        s["last_ts"] = ts if s["last_ts"] is None else max(s["last_ts"], ts)
+        meta = mindex.get((stunde or "", set_id), {})
+        due_ts = parse_due(meta.get("due"))
+        if due_ts is None:
+            s["no_due"] += 1
+        elif ts <= due_ts:
+            s["in_time"] += 1
+        else:
+            s["late"] += 1
+        if not set_id:
+            continue
+        einsatz = einsatz_key(meta.get("stunde") or stunde, set_id)
+        for gruppen, key in ((s["per_set"], set_id), (s["per_einsatz"], einsatz)):
+            ps = gruppen.setdefault(key, {"n": 0, "ok0": 0, "okHint": 0, "wrong": 0, "rep": 0, "ms": 0,
+                                          "in_time": 0, "late": 0, "no_due": 0, "fehler": {},
+                                          "pflicht": meta.get("pflicht", False), "titel": meta.get("titel", set_id)})
+            if gruppen is s["per_einsatz"]:
+                ps.update(set_id=set_id, datum=meta.get("datum", ""), stundentitel=meta.get("stundentitel", ""))
+            ps["n"] += 1
+            ps["ms"] += ms
+            ps["ok0" if ok and not hint else "okHint" if ok else "wrong"] += 1
+            # Fehlversuche nach Typ — auch bei Aufgaben, die danach ohne Hilfe gelöst wurden
+            # (z. B. NUR_SPALTEN_ABGEZOGEN im ersten Versuch, richtig im zweiten).
+            for e in err_codes(d):
+                ps["fehler"][e] = ps["fehler"].get(e, 0) + 1
+            if rep:
+                ps["rep"] += 1
+            if due_ts is None:
+                ps["no_due"] += 1
+            elif ts <= due_ts:
+                ps["in_time"] += 1
+            else:
+                ps["late"] += 1
+    return s
+
+
+def code_rows(db, webroot, klasse=None):
+    """Pro Code: Stammdaten + task_stats. Lädt je Klasse das Manifest aus dem Webroot.
+    Liefert Liste von Dicts für Dashboard/Export."""
+    sql = "SELECT c.id, c.klasse, c.lerngruppe, c.label, c.expires, c.revoked, c.created, c.kind FROM codes c"
+    params = []
+    if klasse:
+        sql += " WHERE c.klasse = ?"
+        params.append(klasse)
+    out = []
+    manifests = {}
+    for cid, kl, lg, label, expires, revoked, created, kind in db.execute(sql, params):
+        if kl not in manifests:
+            manifests[kl] = manifest_index(load_manifest(webroot, kl))
+        rows = db.execute(
+            "SELECT ts, set_id, stunde, data FROM events WHERE code_id = ? AND type = 'task' ORDER BY ts",
+            (cid,)).fetchall()
+        sess = db.execute(
+            "SELECT ts FROM events WHERE code_id = ? AND type = 'session' ORDER BY ts", (cid,)).fetchall()
+        stats = task_stats(rows, manifests[kl])
+        stats["logins"] = len(sess)
+        stats["first_login"] = sess[0][0] if sess else None
+        stats["last_login"] = sess[-1][0] if sess else None
+        out.append({"id": cid, "klasse": kl, "lerngruppe": lg, "label": label,
+                    "expires": expires, "revoked": bool(revoked), "created": created,
+                    "kind": kind or "einzeln", "stats": stats})
+    return out
+
+
+def nutzungs_stats(db, klasse=None, tage: int = 14) -> dict:
+    """Klassenweite Nutzungsstatistik für die Übersicht: Logins = session-Events je Code,
+    Aufgaben = task-Events (ok0 = ohne Hilfe richtig), aktive Codes = mit Login in den letzten
+    7 Tagen, plus Aktivität je Tag (letzte `tage` Tage, aufsteigend). Gesperrte Codes ausgenommen,
+    optional auf eine Klasse eingeschränkt. Zeitstempel in Schulzeit (Europe/Berlin)."""
+    sql = "SELECT id FROM codes WHERE revoked = 0"
+    params: list = []
+    if klasse:
+        sql += " AND klasse = ?"
+        params.append(klasse)
+    now = datetime.now(SCHULZEIT)
+    woche = (now - timedelta(days=7)).timestamp()
+    pro_tag: dict[str, dict] = {}
+    total = {"logins": 0, "aufgaben": 0, "ok0": 0}
+    aktive = 0
+    codes = 0
+
+    def tag_von(ts: int) -> str:
+        return datetime.fromtimestamp(ts, SCHULZEIT).date().isoformat()
+
+    for (cid,) in db.execute(sql, params):
+        codes += 1
+        sess = [r[0] for r in db.execute(
+            "SELECT ts FROM events WHERE code_id = ? AND type = 'session'", (cid,))]
+        total["logins"] += len(sess)
+        if sess and max(sess) >= woche:
+            aktive += 1
+        for ts in sess:
+            pro_tag.setdefault(tag_von(ts), {"logins": 0, "aufgaben": 0})["logins"] += 1
+        for ts, data_json in db.execute(
+                "SELECT ts, data FROM events WHERE code_id = ? AND type = 'task'", (cid,)):
+            total["aufgaben"] += 1
+            pro_tag.setdefault(tag_von(ts), {"logins": 0, "aufgaben": 0})["aufgaben"] += 1
+            try:
+                d = json.loads(data_json)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and (d.get("ok") is True or d.get("ok") == 1) \
+                    and not num(d.get("hint"), cap=1000):
+                total["ok0"] += 1
+    tage_liste = []
+    for i in range(tage - 1, -1, -1):
+        tag = (now - timedelta(days=i)).date().isoformat()
+        e = pro_tag.get(tag, {"logins": 0, "aufgaben": 0})
+        tage_liste.append({"datum": tag, "logins": e["logins"], "aufgaben": e["aufgaben"]})
+    return {"codes": codes, "aktive_7d": aktive, "logins": total["logins"],
+            "logins_7d": sum(t["logins"] for t in tage_liste[-7:]),
+            "aufgaben": total["aufgaben"], "ok0": total["ok0"], "pro_tag": tage_liste}
+
+
+def done_marks(db, code_id: int) -> dict:
+    """Häkchen je Übungsset aus dem UserStorage eines Codes: {set_id: {...}} (leer ohne Eintrag)."""
+    row = db.execute("SELECT value FROM user_storage WHERE code_id = ? AND key = 'done'",
+                     (code_id,)).fetchone()
+    if not row:
+        return {}
+    try:
+        done = json.loads(row[0])
+    except ValueError:
+        return {}
+    return done if isinstance(done, dict) else {}
+
+
+def haeufigste_fehler(fehler, limit=8):
+    return sorted(fehler.items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+
+def fehler_hotspots(db, klasse=None, limit: int = 8) -> list[tuple[str, int]]:
+    """Klassenweites Ranking der Fehlertypen über alle task-Events: [(typ, anzahl)] absteigend.
+    Gesperrte Codes ausgenommen, optional auf eine Klasse eingeschränkt. Gleiche Zählweise wie
+    in task_stats/set_overview — auch Fehlversuche, die danach ohne Hilfe gelöst wurden."""
+    sql = ("SELECT e.data FROM events e JOIN codes c ON c.id = e.code_id"
+           " WHERE e.type = 'task' AND c.revoked = 0")
+    params: list = []
+    if klasse:
+        sql += " AND c.klasse = ?"
+        params.append(klasse)
+    fehler: dict[str, int] = {}
+    for (data_json,) in db.execute(sql, params):
+        try:
+            d = json.loads(data_json)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        for e in err_codes(d):
+            fehler[e] = fehler.get(e, 0) + 1
+    return haeufigste_fehler(fehler, limit)
+
+
+def set_overview(db, webroot, klasse=None) -> list[dict]:
+    """Klassenübersicht je Übungsset (Nummer) über alle Codes (optional einer Klasse):
+    [{set_id, titel, pflicht, codes, n, ok0, okHint, wrong, ms, fehler: [(typ, anzahl)], erledigt}].
+    `codes` = Anzahl Codes mit Aufgaben in diesem Set, `erledigt` = Anzahl Häkchen aus dem
+    UserStorage (nur Einzelcodes; bei Klassencodes liegen die Häkchen lokal auf den Geräten)."""
+    sql = "SELECT id, klasse, kind FROM codes WHERE revoked = 0"
+    params: list = []
+    if klasse:
+        sql += " AND klasse = ?"
+        params.append(klasse)
+    manifests: dict = {}
+    out: dict = {}
+
+    def index_fuer(kl):
+        if kl not in manifests:
+            manifests[kl] = manifest_index(load_manifest(webroot, kl))
+        return manifests[kl]
+
+    for cid, kl, _kind in db.execute(sql, params):
+        rows = db.execute(
+            "SELECT ts, set_id, stunde, data FROM events WHERE code_id = ? AND type = 'task'", (cid,)
+        ).fetchall()
+        for einsatz, ps in task_stats(rows, index_fuer(kl))["per_einsatz"].items():
+            o = out.setdefault((kl, einsatz), {"set_id": ps["set_id"], "titel": ps["titel"], "pflicht": ps["pflicht"],
+                                               "klasse": kl, "datum": ps["datum"], "stundentitel": ps["stundentitel"],
+                                               "codes": 0, "n": 0, "ok0": 0, "okHint": 0, "wrong": 0, "ms": 0,
+                                               "fehler": {}, "erledigt": 0})
+            o["codes"] += 1
+            for k in ("n", "ok0", "okHint", "wrong", "ms"):
+                o[k] += ps[k]
+            for e, c in ps["fehler"].items():
+                o["fehler"][e] = o["fehler"].get(e, 0) + c
+    # Häkchen aus dem UserStorage (Einzelcodes)
+    usql = ("SELECT c.klasse, us.value FROM user_storage us JOIN codes c ON c.id = us.code_id"
+            " WHERE us.key = 'done' AND c.kind != 'klasse' AND c.revoked = 0")
+    if klasse:
+        usql += " AND c.klasse = ?"
+    for kl, value in db.execute(usql, params):
+        try:
+            done = json.loads(value)
+        except ValueError:
+            continue
+        if not isinstance(done, dict):
+            continue
+        index = index_fuer(kl)
+        for einsatz in done_einsaetze(done, index):
+            stunde, set_id = einsatz_teile(einsatz)
+            meta = index[(stunde, set_id)]
+            o = out.setdefault((kl, einsatz), {"set_id": set_id, "titel": meta["titel"], "pflicht": meta["pflicht"],
+                                               "klasse": kl, "datum": meta["datum"], "stundentitel": meta["stundentitel"],
+                                               "codes": 0, "n": 0, "ok0": 0, "okHint": 0, "wrong": 0, "ms": 0,
+                                               "fehler": {}, "erledigt": 0})
+            o["erledigt"] += 1
+    for o in out.values():
+        o["fehler"] = sorted(o["fehler"].items(), key=lambda x: -x[1])[:5]
+    return sorted(out.values(), key=lambda o: o["titel"])
+
+
+def school_year_end(today: date | None = None) -> str:
+    """31.07. des laufenden Schuljahres (Schuljahreswechsel am 1. August)."""
+    today = today or date.today()
+    year = today.year if (today.month, today.day) >= (7, 31) else today.year - 1
+    return f"{year + 1}-07-31"

@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+import sqlite3
+import time
+from datetime import date, datetime, timedelta, timezone
+from fastapi import Request
+from . import codes
+from .config import Settings
+from .stats import school_year_end
+
+
+LOG = logging.getLogger("online-material.classroom")
+
+SECURITY_HEADERS = {
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+}
+
+JOIN_CODE_LEN = 6                       # GeoGebra-artig: kurzer Beitrittscode
+MAX_TITEL = 120
+MAX_POSITIONEN = 50
+MAX_PSEUDONYM = 32
+MAX_EXPIRES_DAYS = 400
+DEFAULT_EXPIRES_DAYS = 30
+STATUS_WERTE = {"offen", "in_arbeit", "erledigt"}
+ZAEHLER_KEYS = {"bearbeitet", "geloest", "selbst", "falsch"}
+MAX_ZAEHLER = 100000
+PSEUDONYM_RE = re.compile(r"^[\w \-.,:!?()\[\]]+$", re.UNICODE)
+KLASSE_RE = re.compile(r"klasse-\d{2}")
+
+
+class ClassroomError(Exception):
+    def __init__(self, status: int, code: str):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+# ---------------------------------------------------------------- Beitrittscode
+
+def generate_join_code() -> str:
+    return "".join(secrets.choice(codes.CROCKFORD) for _ in range(JOIN_CODE_LEN))
+
+
+def normalize_join_code(code: str) -> str:
+    return re.sub(r"[\s\-]", "", (code or "")).upper()
+
+
+def is_valid_join_code(code: str) -> bool:
+    c = normalize_join_code(code)
+    return len(c) == JOIN_CODE_LEN and all(ch in codes.CROCKFORD for ch in c)
+
+
+def hash_join_code(code: str, pepper: str) -> str:
+    return hashlib.sha256((normalize_join_code(code) + "\x1f" + pepper).encode()).hexdigest()
+
+
+# ---------------------------------------------------------------- Token
+
+def _mac_key(settings: Settings) -> bytes:
+    seed = settings.lti_state_key or settings.code_pepper.encode()
+    return hashlib.sha256(b"cr-token\x1f" + seed).digest()
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _b64d(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text.encode() + b"=" * (-len(text) % 4))
+
+
+def make_token(settings: Settings, auftrag_id: int, pseudonym: str, expires_ts: int, quelle: str = "code") -> str:
+    payload = json.dumps({"a": auftrag_id, "p": pseudonym, "e": expires_ts, "q": quelle},
+                         ensure_ascii=False, separators=(",", ":")).encode()
+    sig = hmac.new(_mac_key(settings), payload, hashlib.sha256).digest()
+    return f"cr.{_b64e(payload)}.{_b64e(sig)}"
+
+
+def verify_token(settings: Settings, token: str, now: int | None = None) -> dict | None:
+    """Ticket prüfen (Signatur, Quelle und Ablauf); liefert {a, p, e, q} oder None."""
+    parts = (token or "").split(".")
+    if len(parts) != 3 or parts[0] != "cr":
+        return None
+    try:
+        payload = _b64d(parts[1])
+        sig = _b64d(parts[2])
+    except (ValueError, TypeError):
+        return None
+    if not hmac.compare_digest(hmac.new(_mac_key(settings), payload, hashlib.sha256).digest(), sig):
+        return None
+    try:
+        data = json.loads(payload)
+        a, p, e = int(data["a"]), str(data["p"]), int(data["e"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    if e < (now if now is not None else int(time.time())):
+        return None
+    if data.get('q') not in ('code', 'lti'):
+        return None
+    return {"a": a, "p": p, "e": e, "q": data['q']}
+
+
+def token_ablauf(settings: Settings, auftrag_expires: str) -> int:
+    """Ablauf des Tickets: Ende des Löschdatums des Auftrags (Sekunden)."""
+    d = date.fromisoformat(auftrag_expires)
+    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()) + 86399
+
+
+def _token_aus_request(request: Request, settings: Settings) -> dict:
+    auth = request.headers.get("Authorization") or ""
+    token = auth[7:] if auth.startswith("Bearer ") else (request.headers.get("X-CR-Token") or "")
+    data = verify_token(settings, token)
+    if not data:
+        raise ClassroomError(401, "beitritts-token fehlt oder ist ungültig")
+    return data
+
+
+# ---------------------------------------------------------------- Aufträge
+
+def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int, titel: str, modus: str,
+                   positionen: list[dict], expires: str) -> tuple[dict, str]:
+    """Legt einen Auftrag an; gibt (Auftrag, Klartext-Beitrittscode) zurück — der Code wird
+    nur einmalig zurückgegeben und nur als Hash gespeichert."""
+    code = generate_join_code()
+    for _ in range(100):
+        try:
+            cur = db.execute(
+                "INSERT INTO classroom_auftraege(lehrer_id, code_hash, titel, modus, positionen, expires, created)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (lehrer_id, hash_join_code(code, settings.code_pepper), titel, modus,
+                 json.dumps(positionen, ensure_ascii=False), expires,
+                 datetime.now(timezone.utc).isoformat(timespec="seconds")))
+            db.commit()
+            break
+        except sqlite3.IntegrityError:
+            code = generate_join_code()
+    else:
+        raise ClassroomError(500, "code-kollision")
+    return get_auftrag(db, cur.lastrowid), code
+
+
+def get_auftrag(db: sqlite3.Connection, auftrag_id: int) -> dict | None:
+    row = db.execute("SELECT id, code_hash, titel, modus, positionen, expires, created"
+                     " FROM classroom_auftraege WHERE id = ?", (auftrag_id,)).fetchone()
+    return _auftrag_row(row) if row else None
+
+
+def get_auftrag_by_code(db: sqlite3.Connection, settings: Settings, code: str) -> dict | None:
+    if not is_valid_join_code(code):
+        return None
+    row = db.execute("SELECT id, code_hash, titel, modus, positionen, expires, created"
+                     " FROM classroom_auftraege WHERE code_hash = ?",
+                     (hash_join_code(code, settings.code_pepper),)).fetchone()
+    return _auftrag_row(row) if row else None
+
+
+def list_auftraege(db: sqlite3.Connection, lehrer_id: int) -> list[dict]:
+    rows = db.execute(
+        "SELECT a.id, a.titel, a.modus, a.positionen, a.expires, a.created,"
+        " (SELECT COUNT(*) FROM classroom_pseudonyme p WHERE p.auftrag_id = a.id) AS teilnehmer"
+        " FROM classroom_auftraege a WHERE a.lehrer_id=? ORDER BY a.id DESC", (lehrer_id,)).fetchall()
+    return [{"id": r[0], "titel": r[1], "modus": r[2],
+             "positionen": json.loads(r[3]), "expires": r[4], "created": r[5],
+             "teilnehmer": r[6]} for r in rows]
+
+
+def _auftrag_row(row) -> dict:
+    return {"id": row[0], "titel": row[2], "modus": row[3],
+            "positionen": json.loads(row[4]), "expires": row[5], "created": row[6]}
+
+
+def delete_auftrag(db: sqlite3.Connection, auftrag_id: int) -> bool:
+    # ON DELETE CASCADE (foreign_keys=ON in db.connect) löscht Pseudonyme + Fortschritt.
+    cur = db.execute("DELETE FROM classroom_auftraege WHERE id = ?", (auftrag_id,))
+    db.commit()
+    return cur.rowcount > 0
+
+
+def rotate_code(db: sqlite3.Connection, settings: Settings, auftrag_id: int) -> str:
+    code = generate_join_code()
+    for _ in range(100):
+        try:
+            db.execute("UPDATE classroom_auftraege SET code_hash = ? WHERE id = ?",
+                       (hash_join_code(code, settings.code_pepper), auftrag_id))
+            db.commit()
+            return code
+        except sqlite3.IntegrityError:
+            code = generate_join_code()
+    raise ClassroomError(500, "code-kollision")
+
+
+# ---------------------------------------------------------------- Pseudonyme + Fortschritt
+
+def upsert_pseudonym(db: sqlite3.Connection, auftrag_id: int, pseudonym: str, quelle: str) -> int:
+    row = db.execute("SELECT id FROM classroom_pseudonyme WHERE auftrag_id = ? AND pseudonym = ? AND quelle = ?",
+                     (auftrag_id, pseudonym, quelle)).fetchone()
+    if row:
+        return row[0]
+    cur = db.execute("INSERT INTO classroom_pseudonyme(auftrag_id, pseudonym, quelle, created)"
+                     " VALUES (?,?,?,?)",
+                     (auftrag_id, pseudonym, quelle,
+                      datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    db.commit()
+    return cur.lastrowid
+
+
+def get_pseudonym_id(db: sqlite3.Connection, auftrag_id: int, pseudonym: str, quelle: str = "code") -> int | None:
+    row = db.execute("SELECT id FROM classroom_pseudonyme WHERE auftrag_id = ? AND pseudonym = ? AND quelle = ?",
+                     (auftrag_id, pseudonym, quelle)).fetchone()
+    return row[0] if row else None
+
+
+def put_fortschritt(db: sqlite3.Connection, pseudonym_id: int, pos: int,
+                    status: str, zaehler: dict) -> None:
+    db.execute(
+        "INSERT INTO classroom_fortschritt(pseudonym_id, pos, status, zaehler, updated)"
+        " VALUES (?,?,?,?,?)"
+        " ON CONFLICT(pseudonym_id, pos) DO UPDATE SET status=excluded.status,"
+        " zaehler=CASE WHEN excluded.zaehler='{}' THEN classroom_fortschritt.zaehler ELSE excluded.zaehler END, updated=excluded.updated",
+        (pseudonym_id, pos, status, json.dumps(zaehler, ensure_ascii=False),
+         datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    db.commit()
+
+
+def get_fortschritt(db: sqlite3.Connection, pseudonym_id: int) -> list[dict]:
+    rows = db.execute("SELECT pos, status, zaehler, updated FROM classroom_fortschritt"
+                      " WHERE pseudonym_id = ? ORDER BY pos", (pseudonym_id,)).fetchall()
+    return [{"pos": r[0], "status": r[1], "zaehler": json.loads(r[2]), "updated": r[3]} for r in rows]
+
+
+def fortschrittsmatrix(db: sqlite3.Connection, auftrag_id: int, n_pos: int) -> list[dict]:
+    """Zeilen: Pseudonyme (nur Pseudonym + Quelle, keine Namen), Spalten: Positionen."""
+    rows = db.execute(
+        "SELECT p.id, p.pseudonym, p.quelle, p.created FROM classroom_pseudonyme p"
+        " WHERE p.auftrag_id = ? ORDER BY p.id", (auftrag_id,)).fetchall()
+    fort = {r[0]: r for r in db.execute(
+        "SELECT f.pseudonym_id, f.pos, f.status, f.zaehler FROM classroom_fortschritt f"
+        " JOIN classroom_pseudonyme p ON p.id = f.pseudonym_id WHERE p.auftrag_id = ?",
+        (auftrag_id,)).fetchall()}
+    # pro pseudonym_id: {pos: (status, zaehler)}
+    je_pseudo: dict[int, dict[int, tuple[str, dict]]] = {}
+    for pid, pos, status, zaehler in fort.values():
+        je_pseudo.setdefault(pid, {})[pos] = (status, json.loads(zaehler))
+    out = []
+    for pid, pseudonym, quelle, created in rows:
+        zellen = []
+        for pos in range(n_pos):
+            s = je_pseudo.get(pid, {}).get(pos)
+            zellen.append({"status": s[0], "zaehler": s[1]} if s else {"status": "offen", "zaehler": {}})
+        out.append({"pseudonym": pseudonym, "quelle": quelle, "created": created, "zellen": zellen})
+    return out
+
+
+def expires_aus_tagen(tage: str | int | None) -> str:
+    try:
+        tage = int(tage) if tage not in (None, "") else DEFAULT_EXPIRES_DAYS
+    except (ValueError, TypeError):
+        tage = DEFAULT_EXPIRES_DAYS
+    tage = max(1, min(tage, MAX_EXPIRES_DAYS))
+    ende = min(date.today() + timedelta(days=tage), date.fromisoformat(school_year_end()))
+    return ende.isoformat()

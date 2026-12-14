@@ -1,0 +1,45 @@
+# classroom_core
+
+Python-Bibliothek für eigenständig betriebene Lernanwendungen. Kein zentraler
+Dienst. Jede Anwendung hält ihre eigenen Codes, Konten, Lernstände und Schlüssel.
+Python ab 3.12. Lizenz: Apache-2.0.
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[test]'
+python -m pytest
+```
+
+## Einbinden
+
+```python
+from fastapi import FastAPI
+from classroom_core.config import Settings
+from classroom_core.routes import register_learning_routes
+from classroom_core.runtime import learning_lifespan
+
+app = FastAPI(lifespan=learning_lifespan)
+app.state.settings = Settings.from_env()
+register_learning_routes(app)
+```
+
+`register_learning_routes` ergänzt die Codeverwaltung (`/api/admin/codes`),
+Lehrkraftansicht (`/lehrkraft/`), Events, xAPI und UserStorage. Nur in einer
+Anwendung mit vertrauenswürdigem Proxy, HTTPS und eigenen Secrets aktivieren.
+Alternativ die Module `codes`, `stats`, `classroom_basis` und `diagnose` direkt
+nutzen. `lti.register_lti` ist optional. Ein Prozess pro SQLite-Datenbank.
+
+`OM_PRODUCT` auf `material`, `classroom` oder `courses` setzen, dazu `OM_BASE_URL`,
+`OM_WEBROOT`, `OM_DATA_DIR` und eigene `CODE_PEPPER_FILE`, `PUBLISH_KEY_FILE`,
+`TEACHER_PASSWORD_HASH_FILE` (bcrypt). Für eine **neue** Instanz einmalig
+`python -m classroom_core.instances init NEUES_ZIEL` ausführen; danach `OM_DATA_DIR`
+auf `NEUES_ZIEL/<produkt>` setzen. Bestehende Datenbanken nicht initialisieren.
+`legacy` und `split` sind ausschließlich für die Migration eines kompatiblen
+Altbestands gedacht. Vor Änderungen Backup und Wiederherstellung testen.
+`python -m classroom_core.backup ZIEL` sichert nur die konfigurierte Instanz.
+
+Persönliche Codes speichern Lernstände serverseitig. Gemeinsame Klassencodes
+geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
+lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.
+Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests.

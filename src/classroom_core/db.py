@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS codes (
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY,
-  event_id TEXT UNIQUE,                 -- clientseitige Event-ID; Dedup bei Beacon/Retry
+  event_id TEXT,                        -- clientseitige Event-ID; Dedup je Code bei Beacon/Retry
+                                           -- (UNIQUE(code_id, event_id), Index siehe _migration_1/_migration_3)
   code_id INTEGER NOT NULL REFERENCES codes(id),
   ts INTEGER NOT NULL,                  -- Unix-Sekunden; vom Client gemeldeter Zeitpunkt
   received TEXT NOT NULL,               -- Server-Zeitpunkt des Empfangs (ISO)
@@ -148,26 +149,24 @@ CREATE TABLE IF NOT EXISTS classroom_einladungen (
 DB_NAME = "online-material.sqlite3"
 
 
-def connect(path: Path) -> sqlite3.Connection:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # check_same_thread=False: die Verbindung entsteht im Lifespan, benutzt wird sie von den
-    # Routen auf dem Event-Loop. Alle DB-Routen sind async (main.py) — kein paralleler Zugriff.
-    db = sqlite3.connect(path, timeout=30, check_same_thread=False)
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA foreign_keys=ON")
-    db.executescript(SCHEMA)
+def _migration_1(db: sqlite3.Connection) -> None:
+    """Neue und unversionierte Datenbanken auf denselben Stand bringen."""
+    statement = ''
+    for line in SCHEMA.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            db.execute(statement)
+            statement = ''
+    if statement.strip():
+        raise RuntimeError('Unvollständiges SQL im Basisschema')
     schema = db.execute("SELECT sql FROM sqlite_master WHERE name='classroom_pseudonyme'").fetchone()[0]
     if 'UNIQUE (auftrag_id, pseudonym)' in schema:
-        db.execute("PRAGMA foreign_keys=OFF")
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute(schema.replace('classroom_pseudonyme', 'neue_pseudonyme', 1).replace(
-                'UNIQUE (auftrag_id, pseudonym)', 'UNIQUE (auftrag_id, quelle, pseudonym)'))
-            db.execute("INSERT INTO neue_pseudonyme SELECT * FROM classroom_pseudonyme")
-            db.execute("DROP TABLE classroom_pseudonyme")
-            db.execute("ALTER TABLE neue_pseudonyme RENAME TO classroom_pseudonyme")
-            db.execute("CREATE INDEX idx_classroom_pseudonym_auftrag ON classroom_pseudonyme(auftrag_id)")
-        db.execute("PRAGMA foreign_keys=ON")
+        db.execute(schema.replace('classroom_pseudonyme', 'neue_pseudonyme', 1).replace(
+            'UNIQUE (auftrag_id, pseudonym)', 'UNIQUE (auftrag_id, quelle, pseudonym)'))
+        db.execute("INSERT INTO neue_pseudonyme SELECT * FROM classroom_pseudonyme")
+        db.execute("DROP TABLE classroom_pseudonyme")
+        db.execute("ALTER TABLE neue_pseudonyme RENAME TO classroom_pseudonyme")
+        db.execute("CREATE INDEX idx_classroom_pseudonym_auftrag ON classroom_pseudonyme(auftrag_id)")
     if 'lehrer_id' not in {row[1] for row in db.execute('PRAGMA table_info(classroom_auftraege)')}:
         db.execute('ALTER TABLE classroom_auftraege ADD COLUMN lehrer_id INTEGER REFERENCES classroom_lehrer(id)')
     if 'totp_counter' not in {row[1] for row in db.execute('PRAGMA table_info(classroom_lehrer)')}:
@@ -185,6 +184,60 @@ def connect(path: Path) -> sqlite3.Connection:
         db.execute("ALTER TABLE codes ADD COLUMN kind TEXT NOT NULL DEFAULT 'einzeln'")
     if "event_id" not in {r[1] for r in db.execute("PRAGMA table_info(events)")}:
         db.execute("ALTER TABLE events ADD COLUMN event_id TEXT")
-    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_event_id ON events(event_id)")
-    db.commit()
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_event_id ON events(code_id, event_id)")
+
+
+def _migration_2(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_runden (
+  id INTEGER PRIMARY KEY,
+  pseudonym_id INTEGER NOT NULL REFERENCES classroom_pseudonyme(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL, runde TEXT, erstellt TEXT NOT NULL, daten TEXT NOT NULL,
+  UNIQUE(pseudonym_id, pos, runde)
+)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_feedback (
+  pseudonym_id INTEGER NOT NULL REFERENCES classroom_pseudonyme(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL, wert TEXT NOT NULL, kommentar TEXT NOT NULL,
+  PRIMARY KEY(pseudonym_id, pos)
+)""")
+
+
+def _migration_3(db: sqlite3.Connection) -> None:
+    """Event-Dedup pro Code statt global: UNIQUE(code_id, event_id).
+
+    Altbestaende (vor _migration_1 mit globalem UNIQUE(event_id)) haben den Index
+    idx_events_event_id noch auf events(event_id); hier wird er ersetzt. Global unique
+    war strenger als noetig und haette dieselbe clientseitige Event-ID eines anderen
+    Codes faelschlich als Duplikat verworfen.
+    """
+    db.execute("DROP INDEX IF EXISTS idx_events_event_id")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_event_id ON events(code_id, event_id)")
+
+
+MIGRATIONS = (_migration_1, _migration_2, _migration_3)
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    db.execute('PRAGMA foreign_keys=OFF')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if not 0 <= version <= len(MIGRATIONS):
+            raise RuntimeError(f'Nicht unterstützte Datenbankversion: {version}')
+        for number, migrate in enumerate(MIGRATIONS[version:], start=version + 1):
+            migrate(db)
+            if db.execute('PRAGMA foreign_key_check').fetchone():
+                raise sqlite3.IntegrityError('Ungültiger Fremdschlüssel nach Migration')
+            db.execute(f'PRAGMA user_version={number}')
+    db.execute('PRAGMA foreign_keys=ON')
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=30, check_same_thread=False)
+    try:
+        _migrate(db)
+        db.execute('PRAGMA journal_mode=WAL')
+    except BaseException:
+        db.close()
+        raise
     return db

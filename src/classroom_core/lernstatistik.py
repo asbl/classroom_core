@@ -1,0 +1,192 @@
+import html
+import hashlib
+import json
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+from statistics import median, quantiles
+
+from .stats import SCHULZEIT
+
+
+def bewertung(positiv, negativ):
+    gesamt = positiv + negativ
+    return {'hilfreich': positiv, 'nicht_hilfreich': negativ, 'gesamt': gesamt,
+            'negativquote': round(negativ / gesamt, 4) if gesamt >= 3 else None}
+
+
+def tageswerte(gruppe, tag, selbst, hilfe, falsch):
+    werte = gruppe.setdefault('pro_tag', {}).setdefault(tag, {'ok0': 0, 'okHint': 0, 'wrong': 0})
+    werte['ok0'] += selbst
+    werte['okHint'] += hilfe
+    werte['wrong'] += falsch
+
+
+def kennzahlen(gruppe):
+    anzahl = gruppe['n']
+    zeiten = gruppe.pop('zeiten')
+    gruppe['fehler'] = gruppe['fehler'].most_common(8)
+    gruppe['median_ms'] = median(zeiten) if len(zeiten) >= 3 else None
+    gruppe['quartile_ms'] = quantiles(zeiten, method='inclusive') if len(zeiten) >= 4 else None
+    for feld in ('ok0', 'okHint', 'wrong'):
+        gruppe[feld + '_quote'] = round(gruppe[feld] / anzahl, 4) if anzahl >= 3 else None
+    return gruppe
+
+
+def gruppe_fuer(position):
+    return {'klasse': position.get('klasse', ''), 'stunde': position.get('stunde', ''),
+            'set_id': position.get('set', ''), 'version': position.get('v') or '',
+            'n': 0, 'ms': 0, 'zeit_n': 0, 'zeiten': [], 'ok0': 0, 'okHint': 0, 'wrong': 0,
+            'fehler': Counter(), 'erledigt': 0, 'codes': 0, 'runden': 0}
+
+
+def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
+    gruppen = [gruppe_fuer(position) for position in positionen]
+    stimmen = [Counter() for position in positionen]
+    verlauf = defaultdict(list)
+    for pid, pos, zeit, daten in db.execute(
+            'SELECT pseudonym_id,pos,erstellt,daten FROM classroom_runden r JOIN classroom_pseudonyme p '
+            'ON p.id=r.pseudonym_id WHERE p.auftrag_id=? ORDER BY r.id', (auftrag_id,)):
+        werte = json.loads(daten)
+        gruppe = gruppen[pos]
+        anzahl = werte['bearbeitet']
+        gruppe['runden'] += 1
+        gruppe['wiederholungen'] = gruppe.get('wiederholungen', 0) + werte.get('wiederholungen', 0)
+        gruppe['n'] += anzahl
+        gruppe['ok0'] += werte['selbst']
+        gruppe['okHint'] += werte['geloest'] - werte['selbst']
+        gruppe['wrong'] += werte['falsch']
+        gruppe['fehler'].update(werte.get('fehler', {}))
+        if anzahl and werte.get('ms'):
+            gruppe['ms'] += werte['ms']
+            gruppe['zeit_n'] += anzahl
+            gruppe['zeiten'].append(werte['ms'] / anzahl)
+        tag = datetime.fromisoformat(zeit).astimezone(SCHULZEIT).date().isoformat()
+        tageswerte(gruppe, tag, werte['selbst'], werte['geloest'] - werte['selbst'], werte['falsch'])
+        if anzahl:
+            verlauf[pid, pos].append(werte['selbst'] / anzahl)
+    for pos, status, wert, kommentar in db.execute(
+            'SELECT pos,status,wert,kommentar FROM classroom_fortschritt f JOIN classroom_pseudonyme p '
+            'ON p.id=f.pseudonym_id LEFT JOIN classroom_feedback USING(pseudonym_id,pos) '
+            'WHERE p.auftrag_id=?', (auftrag_id,)):
+        gruppe = gruppen[pos]
+        gruppe['erledigt'] += int(status == 'erledigt')
+        gruppe['codes'] += int(status != 'offen')
+        if wert:
+            stimmen[pos][wert] += 1
+        if lokal and kommentar:
+            gruppe.setdefault('kommentare', []).append(kommentar)
+    for pos, gruppe in enumerate(gruppen):
+        gruppe['einsatz'] = f'{auftrag_id}:{pos}'
+        gruppe['titel'] = positionen[pos]['titel'] if lokal else gruppe['set_id']
+        gruppe['feedback'] = bewertung(stimmen[pos]['hilfreich'], stimmen[pos]['nicht-hilfreich'])
+        gruppe['zeitbasis'] = 'Rundenmittel je Aufgabe'
+        paare = [reihe for (_, index), reihe in verlauf.items() if index == pos and len(reihe) > 1]
+        gruppe['vergleich_n'] = len(paare)
+        gruppe['entwicklung_pp'] = (round(100 * sum(reihe[-1] - reihe[0] for reihe in paare) / len(paare), 1)
+                                     if len(paare) >= 3 else None)
+        kennzahlen(gruppe)
+    return gruppen
+
+
+def classroom_export(db):
+    gruppen = []
+    tage = Counter()
+    fehler = Counter()
+    for nummer, daten, erstellt in db.execute('SELECT id,positionen,created FROM classroom_auftraege ORDER BY id'):
+        for gruppe in auftragsgruppen(db, nummer, json.loads(daten)):
+            if not (gruppe['runden'] or gruppe['feedback']['gesamt'] or gruppe['codes']):
+                continue
+            gruppe['einsatz'] = hashlib.sha256(f"{erstellt}:{gruppe['einsatz']}".encode()).hexdigest()[:20]
+            gruppen.append(gruppe)
+            tage.update({tag: sum(werte.values()) for tag, werte in gruppe.get('pro_tag', {}).items()})
+            fehler.update(dict(gruppe['fehler']))
+    heute = datetime.now(SCHULZEIT).date()
+    daten = [(heute - timedelta(days=offset)).isoformat() for offset in reversed(range(14))]
+    aktive = db.execute('SELECT count(DISTINCT pseudonym_id) FROM classroom_runden WHERE erstellt>=?',
+                        ((datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec='seconds'),)).fetchone()[0]
+    return {'klassen': sorted({gruppe['klasse'] for gruppe in gruppen}), 'pro_set': gruppen,
+            'feedback': [{key: gruppe[key] for key in ('klasse', 'stunde', 'set_id', 'einsatz', 'version')}
+                         | gruppe['feedback'] for gruppe in gruppen if gruppe['feedback']['gesamt']],
+            'hotspots': fehler.most_common(8),
+            'nutzung': {'codes': db.execute('SELECT count(*) FROM classroom_pseudonyme').fetchone()[0],
+                        'aktive_7d': aktive, 'logins': None, 'aufgaben': sum(tage.values()),
+                        'ok0': sum(gruppe['ok0'] for gruppe in gruppen),
+                        'pro_tag': [{'datum': tag, 'aufgaben': tage[tag], 'logins': None} for tag in daten]}}
+
+
+def matrix_html(titel, zeilen):
+    if not titel or not zeilen:
+        return ''
+    kopf = ''.join(f'<th>{html.escape(name)}</th>' for name in titel)
+    inhalt = []
+    for name, werte in zeilen:
+        zellen = []
+        for wert in werte:
+            text = '—'
+            if wert and wert['n']:
+                text = f"{wert['ok0']}/{wert['n']}"
+                if 'erste' in wert and wert['runden'] > 1:
+                    text += f" · {wert['erste']:.0%} → {wert['letzte']:.0%}"
+            zellen.append(f'<td>{text}</td>')
+        inhalt.append(f'<tr><th>{html.escape(name)}</th>{"".join(zellen)}</tr>')
+    return ('<details><summary>Kompetenzmatrix nach Übung</summary>'
+            '<p>Ohne Hilfe richtig / bearbeitet · bei mehreren Runden: erste → letzte. '
+            'Ein Strich bedeutet keine Messung. Übungen sind Anhaltspunkte, keine Kompetenznachweise.</p>'
+            '<div class="tablewrap"><table><tr><th>Kennung</th>' + kopf + '</tr>' + ''.join(inhalt)
+            + '</table></div></details>')
+
+
+def auftragsmatrix_html(db, auftrag_id, positionen):
+    zeilen = {}
+    for pid, name, quelle, pos, daten in db.execute(
+            'SELECT p.id,p.pseudonym,p.quelle,r.pos,r.daten FROM classroom_pseudonyme p '
+            'LEFT JOIN classroom_runden r ON r.pseudonym_id=p.id WHERE p.auftrag_id=? ORDER BY p.id,r.id',
+            (auftrag_id,)):
+        if pid not in zeilen:
+            zeilen[pid] = (f'{name} · {quelle}', [Counter() for position in positionen])
+        if daten:
+            werte = json.loads(daten)
+            if not werte['bearbeitet']:
+                continue
+            zelle = zeilen[pid][1][pos]
+            zelle['runden'] += 1
+            zelle['ok0'] += werte['selbst']
+            zelle['n'] += werte['bearbeitet']
+            zelle['letzte'] = werte['selbst'] / werte['bearbeitet']
+            zelle.setdefault('erste', zelle['letzte'])
+    return matrix_html([position['titel'] for position in positionen], list(zeilen.values()))
+
+
+def analyse_html(gruppen):
+    def quote(wert):
+        return '—' if wert is None else f'{wert:.0%}'
+
+    zeilen = []
+    for gruppe in gruppen:
+        feedback = gruppe.get('feedback', {})
+        hinweise = []
+        if (feedback.get('negativquote') or 0) >= 0.33:
+            hinweise.append('Feedback prüfen')
+        if (gruppe['wrong_quote'] or 0) >= 0.3:
+            hinweise.append('Fehler besprechen')
+        if (gruppe['okHint_quote'] or 0) >= 0.3:
+            hinweise.append('Hilfebedarf prüfen')
+        stimmen = (f"{feedback['nicht_hilfreich']} / {feedback['gesamt']} · {quote(feedback['negativquote'])}"
+                   if feedback.get('gesamt') else '—')
+        zeit = gruppe['median_ms']
+        trend = gruppe.get('entwicklung_pp')
+        wiederholt = gruppe.get('wiederholungen', 0)
+        wiederholquote = quote(wiederholt / gruppe['n']) if gruppe['n'] >= 3 else '—'
+        felder = [gruppe['titel'], gruppe['version'] or '—', gruppe['n'], wiederholquote,
+                  *[quote(gruppe[key + '_quote']) for key in ('ok0', 'okHint', 'wrong')],
+                  f'{zeit / 1000:.1f} s' if zeit else '—', f'{trend:+.1f} PP' if trend is not None else '—',
+                  stimmen, ', '.join(f"{typ} ({zahl}; {100 * zahl / gruppe['n']:.1f} je 100)"
+                                     for typ, zahl in gruppe['fehler'][:3] if gruppe['n']),
+                  ' · '.join(hinweise + gruppe.get('kommentare', []))]
+        zeilen.append('<tr>' + ''.join(f'<td>{html.escape(str(wert))}</td>' for wert in felder) + '</tr>')
+    return ('<h2>Übungsanalyse</h2><p>Quoten und Median ab drei Beobachtungen. Entwicklung: '
+            'erste bis letzte Runde ohne Hilfe, ab drei vergleichbaren Teilnahmen, in Prozentpunkten. '
+            'Hinweise sind Prüfanlässe, keine Leistungsbewertung.</p><div class="tablewrap"><table><tr>'
+            '<th>Übung</th><th>Version</th><th>Aufgaben</th><th>Wiederholt</th><th>Ohne Hilfe</th><th>Mit Hilfe</th>'
+            '<th>Falsch</th><th>Median</th><th>Entwicklung</th><th>Nicht hilfreich / gesamt</th>'
+            '<th>Häufige Fehler</th><th>Hinweise und Kommentare</th></tr>' + ''.join(zeilen) + '</table></div>')

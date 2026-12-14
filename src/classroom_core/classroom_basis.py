@@ -220,21 +220,36 @@ def get_pseudonym_id(db: sqlite3.Connection, auftrag_id: int, pseudonym: str, qu
 
 
 def put_fortschritt(db: sqlite3.Connection, pseudonym_id: int, pos: int,
-                    status: str, zaehler: dict) -> None:
-    db.execute(
-        "INSERT INTO classroom_fortschritt(pseudonym_id, pos, status, zaehler, updated)"
-        " VALUES (?,?,?,?,?)"
-        " ON CONFLICT(pseudonym_id, pos) DO UPDATE SET status=excluded.status,"
-        " zaehler=CASE WHEN excluded.zaehler='{}' THEN classroom_fortschritt.zaehler ELSE excluded.zaehler END, updated=excluded.updated",
-        (pseudonym_id, pos, status, json.dumps(zaehler, ensure_ascii=False),
-         datetime.now(timezone.utc).isoformat(timespec="seconds")))
-    db.commit()
+                    status: str, zaehler: dict, runde=None, feedback=None) -> None:
+    jetzt = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    daten = json.dumps(zaehler, ensure_ascii=False)
+    with db:
+        if feedback is not None:
+            db.execute("INSERT INTO classroom_feedback VALUES (?,?,?,?) ON CONFLICT(pseudonym_id,pos) "
+                       "DO UPDATE SET wert=excluded.wert, kommentar=excluded.kommentar",
+                       (pseudonym_id, pos, feedback['wert'], feedback.get('text', '').strip()))
+            db.execute("INSERT OR IGNORE INTO classroom_fortschritt VALUES (?,?, 'offen', '{}', ?)",
+                       (pseudonym_id, pos, jetzt))
+            return
+        if 'bearbeitet' in zaehler:
+            saved = db.execute("INSERT INTO classroom_runden(pseudonym_id,pos,runde,erstellt,daten) "
+                               "VALUES (?,?,?,?,?) ON CONFLICT(pseudonym_id,pos,runde) DO NOTHING",
+                               (pseudonym_id, pos, runde, jetzt, daten))
+            if not saved.rowcount:
+                return
+        db.execute("INSERT INTO classroom_fortschritt(pseudonym_id,pos,status,zaehler,updated) VALUES (?,?,?,?,?) "
+                   "ON CONFLICT(pseudonym_id,pos) DO UPDATE SET status=excluded.status, "
+                   "zaehler=CASE WHEN excluded.zaehler='{}' THEN classroom_fortschritt.zaehler "
+                   "ELSE excluded.zaehler END, updated=excluded.updated",
+                   (pseudonym_id, pos, status, daten, jetzt))
 
 
 def get_fortschritt(db: sqlite3.Connection, pseudonym_id: int) -> list[dict]:
-    rows = db.execute("SELECT pos, status, zaehler, updated FROM classroom_fortschritt"
-                      " WHERE pseudonym_id = ? ORDER BY pos", (pseudonym_id,)).fetchall()
-    return [{"pos": r[0], "status": r[1], "zaehler": json.loads(r[2]), "updated": r[3]} for r in rows]
+    rows = db.execute("SELECT pos,status,zaehler,updated,wert FROM classroom_fortschritt "
+                      "LEFT JOIN classroom_feedback USING(pseudonym_id,pos) WHERE pseudonym_id=? ORDER BY pos",
+                      (pseudonym_id,))
+    return [{"pos": pos, "status": status, "zaehler": json.loads(daten), "updated": zeit,
+             **({"feedback": wert} if wert else {})} for pos, status, daten, zeit, wert in rows]
 
 
 def fortschrittsmatrix(db: sqlite3.Connection, auftrag_id: int, n_pos: int) -> list[dict]:

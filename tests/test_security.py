@@ -2,6 +2,7 @@
 
 import os
 
+import bcrypt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -42,6 +43,22 @@ def _app(tmp_path, monkeypatch, env):
     app.state.settings = Settings.from_env()
     register_learning_routes(app)
     return app
+
+
+def test_lehrkraft_session(tmp_path, monkeypatch, env):
+    password_hash = bcrypt.hashpw(b'test', bcrypt.gensalt(rounds=4))
+    monkeypatch.setenv('TEACHER_PASSWORD_HASH', password_hash.decode())
+    monkeypatch.setenv('OM_WEBROOT', str(tmp_path / 'webroot'))
+    origin = 'https://material.example.org'
+    with TestClient(_app(tmp_path, monkeypatch, env), base_url=origin, follow_redirects=False) as client:
+        assert client.get('/lehrkraft/api/uebersicht').status_code == 401
+        response = client.post('/lehrkraft/login', json={'password': 'test'}, headers={'Origin': origin})
+        assert response.json() == {'ok': True}
+        for page in ('', 'codes', 'foerder', 'loesungen', 'hervorheben', 'diagnose', 'feedback', 'vorschau'):
+            assert client.get('/lehrkraft/' + page).status_code == 200, page
+        assert client.get('/lehrkraft/api/uebersicht').status_code == 200
+        assert client.post('/lehrkraft/logout', headers={'Origin': origin}).status_code == 303
+        assert client.get('/lehrkraft/api/uebersicht').status_code == 401
 
 
 def test_nonce_store_einmalig():

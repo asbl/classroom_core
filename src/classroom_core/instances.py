@@ -16,7 +16,8 @@ PRODUCTS = ('material', 'classroom', 'courses')
 MATERIAL = ('codes', 'events', 'user_storage', 'xapi_statements', 'foerder',
             'loesung_freigabe', 'hervorhebung')
 CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
-             'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt')
+             'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt',
+             'classroom_runden', 'classroom_feedback')
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 
@@ -58,6 +59,8 @@ def copy_rows(database, product, snapshot):
         # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
         columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
         old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]
+        if not old and table in ('classroom_runden', 'classroom_feedback'):
+            continue
         if set(columns) != set(old):
             raise RuntimeError(f'Abweichende Spalten: {table}')
         names = '","'.join(columns)

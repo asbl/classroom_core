@@ -44,7 +44,7 @@ def _valid_event(e) -> bool:
         return False
     if e["type"] == "feedback" and not feedback_gueltig(e["data"]):
         return False
-    stunde, set_id = e.get("stunde"), e.get("set")
+    stunde, set_id = e.get("stunde"), e.get("set") or None
     if stunde is not None and (not isinstance(stunde, str) or len(stunde) > 128):
         return False
     if set_id is not None:
@@ -87,11 +87,12 @@ async def post_events(request: Request, settings: Settings, db: sqlite3.Connecti
             if not _valid_event(e):
                 receipts.append("rejected")
                 continue
+            sid = e.get("set") or None
             cur = db.execute(
                 "INSERT OR IGNORE INTO events(event_id, code_id, ts, received, type, set_id, stunde, data)"
                 " VALUES (?,?,?,?,?,?,?,?)",
                 (e["id"], who["id"], e["ts"], received, e["type"],
-                 einsatz_teile(e["set"])[1] if e.get("set") else e.get("set"), e.get("stunde"),
+                 einsatz_teile(sid)[1] if sid else None, e.get("stunde"),
                  json.dumps(e["data"], ensure_ascii=False)),
             )
             receipts.append("accepted" if cur.rowcount else "duplicate")

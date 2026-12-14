@@ -5,12 +5,13 @@ App mit `learning_lifespan` und `register_learning_routes` starten.
 """
 
 import os
+from contextlib import closing
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from classroom_core import codes, db, instances
+from classroom_core import classroom_basis, cleanup, codes, db, instances, stats
 from classroom_core.config import Settings
 from classroom_core.routes import register_learning_routes
 from classroom_core.runtime import learning_lifespan
@@ -54,7 +55,11 @@ def test_code_roundtrip(tmp_path):
         database.close()
 
 
-def test_lern_app(tmp_path, monkeypatch, env):
+@pytest.mark.parametrize('product', ['material', 'classroom', 'courses'])
+def test_lern_app(tmp_path, monkeypatch, env, product):
+    monkeypatch.setenv('OM_PRODUCT', product)
+    monkeypatch.setenv('TEACHER_API_TOKEN', 'test-token')
+    monkeypatch.setenv('OM_WEBROOT', str(tmp_path / 'webroot'))
     settings = Settings.from_env()
     instances.provision(settings, tmp_path / "initial", split=False)
     monkeypatch.setenv("OM_DATA_DIR", str(tmp_path / "initial" / settings.product))
@@ -83,6 +88,47 @@ def test_lern_app(tmp_path, monkeypatch, env):
                           json={"key": "done", "value": {"addition": {"stars": 3}}}).json()["ok"]
         items = client.get("/api/userstorage", headers=headers).json()["items"]
         assert items["done"]["addition"]["stars"] == 3
+        assert client.put('/api/userstorage', headers={'X-Code': klasse},
+                          json={'key': 'done', 'value': {}}).status_code == 403
+        other = codes.create_code(app.state.db, klasse='klasse-06', lerngruppe='6a',
+                                  pepper=settings.code_pepper, expires='2099-02-01',
+                                  kind='einzeln', seal_key=settings.seal_key)
+        assert client.get('/api/userstorage', headers={'X-Code': other}).json() == {'items': {}}
+        event = {'id': 'first', 'v': 1, 'ts': 1, 'type': 'task', 'data': {'ok': True}}
+        result = client.post('/api/events', headers=headers,
+                             json={'events': [event, event, {}], 'receipts': True})
+        assert result.json()['receipts'] == ['accepted', 'duplicate', 'rejected']
+        assert app.state.db.execute('SELECT count(*) FROM events').fetchone() == (1,)
+        rows = stats.code_rows(app.state.db, settings.webroot, klasse='klasse-05')
+        assert sum(row['stats']['ok0'] for row in rows) == 1
+        assert stats.code_rows(app.state.db, settings.webroot, klasse='klasse-06')[0]['stats']['n'] == 0
+        token = {'Authorization': 'Bearer test-token'}
+        assert client.get('/lehrkraft.css').headers['content-type'].startswith('text/css')
+        for path in ('/lehrkraft/', '/lehrkraft/export.json', '/lehrkraft/export.csv'):
+            assert client.get(path, headers=token, follow_redirects=False).status_code == 200
+        assert client.get('/lehrkraft/codes', headers=token, follow_redirects=False).status_code == 303
+        assert cleanup.cleanup_expired(app.state.db, '2099-01-02')['deleted_codes'] == 2
+        assert client.get('/api/userstorage', headers=headers).status_code == 401
+        assert client.get('/api/userstorage', headers={'X-Code': other}).status_code == 200
+        assert app.state.db.execute('SELECT count(*) FROM events').fetchone() == (0,)
+        assert app.state.db.execute('SELECT count(*) FROM user_storage').fetchone() == (0,)
+        # event_id ist nur je Code eindeutig: dieselbe Event-ID unter einem anderen Code wird accepted
+        again = client.post('/api/events', headers={'X-Code': other},
+                            json={'events': [event], 'receipts': True})
+        assert again.json()['receipts'] == ['accepted']
+
+
+def test_auftraege_pro_lehrkraft(env):
+    settings = Settings.from_env()
+    with closing(db.connect(settings.database)) as database:
+        for owner in (1, 2):
+            database.execute("INSERT INTO classroom_lehrer(id, username, passwort_hash, created) "
+                             "VALUES (?, ?, 'test', '2026-01-01')", (owner, f'test{owner}'))
+            classroom_basis.create_auftrag(database, settings, lehrer_id=owner, titel=f'Kurs {owner}',
+                                            modus='code', positionen=[], expires='2099-01-01')
+        for owner in (1, 2):
+            rows = classroom_basis.list_auftraege(database, owner)
+            assert [row['titel'] for row in rows] == [f'Kurs {owner}']
 
 
 def test_leere_instanz_wird_abgelehnt(tmp_path, monkeypatch, env):

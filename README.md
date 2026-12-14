@@ -44,6 +44,17 @@ auf `NEUES_ZIEL/<produkt>` setzen. Bestehende Datenbanken nicht initialisieren.
 Altbestands gedacht. Vor Änderungen Backup und Wiederherstellung testen.
 `python -m classroom_core.backup ZIEL` sichert nur die konfigurierte Instanz.
 
+Beim ersten Öffnen mit `db.connect` werden neue und bisher unversionierte
+Datenbanken automatisch auf den aktuellen Schema-Stand gebracht. Alle ausstehenden Migrationen
+laufen in einer Transaktion mit Fremdschlüsselprüfung. Bei Fehlern wird die
+Transaktion zurückgerollt. Neuere, unbekannte Versionen werden abgelehnt.
+Vor einem Update eine Sicherung erstellen und die Wiederherstellung prüfen.
+`PRAGMA user_version` nicht manuell ändern. Neue Schritte in `db.MIGRATIONS`
+anhängen, ohne eigene Commits oder `executescript` zu verwenden.
+
+GitHub Actions testet bei Push und Pull Request das installierte Paket mit
+Python 3.12 bis 3.14. Die Tests verwenden temporäre Instanzen für alle drei Produkte.
+
 Persönliche Codes speichern Lernstände serverseitig. Gemeinsame Klassencodes
 geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
 lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.

@@ -59,6 +59,11 @@ def origin_erlaubt(request: Request, base_urls) -> bool:
     (Schema+Host+Port), damit ein Referer mit Pfad oder ein Origin mit explizitem
     Default-Port (:443) nicht fälschlich abgelehnt wird. Fehlt der Header ganz (sehr
     alte Browser), greift ohnehin das SameSite=lax-Cookie; „null“ (Sandbox-Iframe) nicht."""
+    # Sec-Fetch-Site setzt der Browser selbst (nicht fälschbar durch Seiten-JS). Bei
+    # Referrer-Policy: no-referrer senden manche Browser (Firefox) „Origin: null“ auch
+    # bei same-origin-POST — dann entscheidet dieser Header.
+    if request.headers.get("sec-fetch-site", "").lower() == "same-origin":
+        return True
     quelle = request.headers.get("origin") or request.headers.get("referer") or ""
     if not quelle:
         return True

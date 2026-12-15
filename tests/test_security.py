@@ -113,6 +113,17 @@ def test_csrf_origin_check_und_logout_post(tmp_path, monkeypatch, env):
         response = client.post("/lehrkraft/login", data={"password": "x"},
                                headers={"Origin": "https://material.example.org"})
         assert response.status_code == 401
+        # Referer mit Pfad bzw. Origin mit explizitem Default-Port sind dieselbe Herkunft
+        response = client.post("/lehrkraft/login", data={"password": "x"},
+                               headers={"Referer": "https://material.example.org/lehrkraft/login"})
+        assert response.status_code == 401
+        response = client.post("/lehrkraft/login", data={"password": "x"},
+                               headers={"Origin": "https://material.example.org:443"})
+        assert response.status_code == 401
+        # Origin "null" (Sandbox-Iframe) bleibt abgelehnt
+        response = client.post("/lehrkraft/login", data={"password": "x"},
+                               headers={"Origin": "null"})
+        assert response.status_code == 403
         # Logout nur noch per POST
         assert client.get("/lehrkraft/logout").status_code == 405
         assert client.post("/classroom/logout").status_code == 404  # Route existiert nur im Frontend

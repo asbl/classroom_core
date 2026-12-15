@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 
 from fastapi import Request
 
@@ -34,14 +35,37 @@ def client_key(request: Request) -> str:
     return request.client.host if request.client else "?"
 
 
+def _origin_of(url: str) -> str:
+    """Origin einer URL als `scheme://host[:port]`; Default-Ports (80/443) fallen weg,
+    Pfad und Query spielen keine Rolle. Ungueltig oder „null“ -> leerer String."""
+    try:
+        teile = urlsplit(url.strip())
+        port = teile.port
+    except ValueError:
+        return ""
+    if teile.scheme not in ("http", "https") or not teile.hostname:
+        return ""
+    host = teile.hostname
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None and not (teile.scheme == "https" and port == 443) \
+            and not (teile.scheme == "http" and port == 80):
+        return f"{teile.scheme}://{host}:{port}"
+    return f"{teile.scheme}://{host}"
+
+
 def origin_erlaubt(request: Request, base_urls) -> bool:
-    """Origin (oder Referer) muss eine der eigenen Domains sein. Fehlt der Header ganz
-    (sehr alte Browser), greift ohnehin das SameSite=lax-Cookie."""
+    """Origin (oder Referer) muss eine der eigenen Domains sein — als Origin verglichen
+    (Schema+Host+Port), damit ein Referer mit Pfad oder ein Origin mit explizitem
+    Default-Port (:443) nicht fälschlich abgelehnt wird. Fehlt der Header ganz (sehr
+    alte Browser), greift ohnehin das SameSite=lax-Cookie; „null“ (Sandbox-Iframe) nicht."""
     quelle = request.headers.get("origin") or request.headers.get("referer") or ""
     if not quelle:
         return True
-    eigene = {str(b).rstrip("/") for b in base_urls}
-    return quelle.rstrip("/") in eigene
+    eigene = {_origin_of(str(b)) for b in base_urls}
+    eigene.discard("")
+    quelle_origin = _origin_of(quelle)
+    return bool(quelle_origin) and quelle_origin in eigene
 
 
 def csrf_middleware(app, prefixes) -> None:

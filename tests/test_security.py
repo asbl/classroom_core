@@ -113,6 +113,13 @@ def test_csrf_origin_check_und_logout_post(tmp_path, monkeypatch, env):
         response = client.post("/lehrkraft/login", data={"password": "x"},
                                headers={"Origin": "https://material.example.org"})
         assert response.status_code == 401
+        # Firefox sendet bei no-referrer „Origin: null“, aber Sec-Fetch-Site: same-origin
+        response = client.post("/lehrkraft/login", data={"password": "x"},
+                               headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"})
+        assert response.status_code == 401
+        response = client.post("/lehrkraft/login", data={"password": "x"},
+                               headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"})
+        assert response.status_code == 403
         # Referer mit Pfad bzw. Origin mit explizitem Default-Port sind dieselbe Herkunft
         response = client.post("/lehrkraft/login", data={"password": "x"},
                                headers={"Referer": "https://material.example.org/lehrkraft/login"})

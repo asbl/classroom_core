@@ -8,8 +8,8 @@ def register_learning_routes(app: FastAPI) -> None:
         from .events import post_events
         return await post_events(request, app.state.settings, app.state.db)
 
-    # Player-Vertrag v1 (Phase 3): Versuche und Events des Hosts, Auth per cr-Ticket.
-    from . import player_host
+    # Player-Vertrag v1 (Phasen 3/4): Versuche und Events des Hosts, Auth per cr-Ticket.
+    from .player import host as player_host
 
     @app.post("/api/player/attempts")
     async def player_attempts_post(request: Request):

@@ -60,6 +60,14 @@ geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
 lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.
 Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests.
 
+## Paketstruktur `classroom_core.player`
+
+- [player/contract.py](src/classroom_core/player/contract.py) — reiner Vertrag (Material, Launch, Event, accept_event, start_player)
+- [player/legacy.py](src/classroom_core/player/legacy.py) — Adapter für bestehende Lernapps (Player `lernapp`)
+- [player/xapi.py](src/classroom_core/player/xapi.py) — H5P/xAPI-Adapter (Player `h5p`)
+- [player/catalog.py](src/classroom_core/player/catalog.py) — Material-Auflösung aus Webroot-URLs
+- [player/host.py](src/classroom_core/player/host.py) — Endpunkte und Speicherung am Classroom-Host
+
 ## Player-Vertrag v1
 
 Das optionale Modul [player.py](src/classroom_core/player.py) beschreibt Material,
@@ -124,7 +132,7 @@ Zustellung bleibt die event_id gleich. Der Vertrag selbst speichert keine Daten.
 
 ## Adapter für bestehende Lernapps (Phase 2)
 
-Das Modul [adapters.py](src/classroom_core/adapters.py) schließt die bestehenden
+Das Modul [player/legacy.py](src/classroom_core/player/legacy.py) schließt die bestehenden
 Mathe- und Informatik-Lernapps an den Vertrag an, ohne die Apps zu ändern. Der
 Player-Name lautet `lernapp`; [test_adapters.py](tests/test_adapters.py) ist die
 Referenzimplementierung samt Tests.
@@ -152,7 +160,7 @@ Festlegungen des Adapters:
 
 ## Host-Anbindung (Phase 3)
 
-[player_host.py](src/classroom_core/player_host.py) führt den Vertrag serverseitig aus
+[player_host.py](src/classroom_core/player/host.py) führt den Vertrag serverseitig aus
 (Migration 4: Tabellen `player_attempts`, `player_events`). Endpunkte (nur am
 Classroom-Host, Auth per Bearer-cr-Ticket):
 
@@ -160,7 +168,7 @@ Classroom-Host, Auth per Bearer-cr-Ticket):
 |---|---|---|
 | `POST /api/player/attempts` | `{pos, href}` | `Launch` mit neuer `attempt_id`; Material wird über den Katalog aus dem Webroot aufgelöst (material_id `lernapp:<datei>`, sha256 der veröffentlichten Bytes) |
 | `POST /api/player/events` | `{attempt_id, events: [...]}` | fertige Vertrags-Events; Prüfung via `accept_event`, Dedup über `(attempt_id, event_id)` → `{accepted, duplicate, rejected}` |
-| `POST /api/player/legacy` | `{attempt_id, messages: [...]}` | Roh-Nachrichten der Apps, server-seitig via `adapters.translate_legacy` übersetzt, dann wie `events` |
+| `POST /api/player/legacy` | `{attempt_id, messages: [...]}` | Roh-Nachrichten der Apps, server-seitig via `player.legacy` übersetzt, dann wie `events` |
 
 Ein Versuch gehört dem Pseudonym des Tickets; fremde `attempt_id` → 404. Rohantworten
 werden nirgends gespeichert. Browser-Adapter: `player-host.js` im classroom_frontend
@@ -171,12 +179,12 @@ Tests: [test_player_host.py](tests/test_player_host.py).
 
 H5P-Kurse sind Materialien mit Player `h5p` und den Fähigkeiten `progress`, `answers`,
 `scoring`, `resume`, `completion`, `submission` (`H5P_CAPABILITIES`,
-[h5p_material](src/classroom_core/adapters.py)). Der Katalog löst Kurs-URLs
+[h5p_material](src/classroom_core/player/xapi.py)). Der Katalog löst Kurs-URLs
 `/klasse-…/kurse/<slug>/` auf (sha256 über den Verzeichnisinhalt), Apps weiterhin
 `/klasse-…/apps/<datei>.html` als Player `lernapp`.
 
 xAPI-Statements der H5P-Laufzeit werden serverseitig übersetzt
-(`translate_xapi` in [adapters.py](src/classroom_core/adapters.py)):
+(`translate_xapi` in [player/xapi.py](src/classroom_core/player/xapi.py)):
 
 | xAPI-Verb | Vertrags-Event |
 |---|---|

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from classroom_core.adapters import (
+from classroom_core.player import (
     LEGACY_CAPABILITIES,
     PLAYER_LEGACY,
     LegacyLernappPlayer,
@@ -161,7 +161,7 @@ def xapi(verb, object_id="https://h5p.test/content/aufgabe-3", result=None, sid=
 
 
 def test_xapi_verb_mapping():
-    from classroom_core.adapters import translate_xapi
+    from classroom_core.player import translate_xapi
     ev = translate_xapi(xapi("answered"), "try-1")
     assert ev[0].data.type == "answered" and ev[0].data.item_id == "aufgabe-3"
     assert ev[0].event_id == "550e8400-e29b-41d4-a716-446655440000"
@@ -179,7 +179,7 @@ def test_xapi_verb_mapping():
 
 
 def test_xapi_ignored_and_rejected():
-    from classroom_core.adapters import translate_xapi
+    from classroom_core.player import translate_xapi
     assert translate_xapi(xapi("attempted"), "try-1") == []
     assert translate_xapi(xapi("interacted"), "try-1") == []
     with pytest.raises(ValueError):
@@ -196,8 +196,16 @@ def test_xapi_ignored_and_rejected():
 
 
 def test_h5p_material_capabilities():
-    from classroom_core.adapters import H5P_CAPABILITIES, PLAYER_H5P, h5p_material
+    from classroom_core.player import H5P_CAPABILITIES, PLAYER_H5P, h5p_material
     m = h5p_material("h5p:oop-2026", "1", "b" * 64, "OOP 2026")
     assert m.player == PLAYER_H5P
     assert {"progress", "resume", "submission"} <= m.capabilities
     assert m.capabilities == H5P_CAPABILITIES
+
+
+def test_xapi_extensions_falscher_typ_crashfrei():
+    from classroom_core.player import translate_xapi
+    # extensions als Liste darf nicht crashen, sondern ablehnen
+    with pytest.raises(ValueError):
+        translate_xapi(dict(id="s1", verb={"id": "http://adlnet.gov/expapi/verbs/progressed"},
+                            object={"id": "https://x/y"}, result={"extensions": ["kaputt"]}), "try-1")

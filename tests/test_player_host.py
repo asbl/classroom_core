@@ -53,7 +53,9 @@ def host(tmp_path, monkeypatch):
         auftrag, _code = create_auftrag(
             database, settings, lehrer_id=1, titel="Test", modus="code",
             positionen=[{"klasse": "klasse-05", "stunde": "s1", "set": "s1", "url": "apps/a1_test.html",
-                         "titel": "Test-App"}],
+                         "titel": "Test-App", "v": "7"},
+                        {"klasse": "klasse-05", "stunde": "s1", "set": "s2", "url": "kurse/oop-2026/",
+                         "titel": "OOP-Kurs"}],
             expires="2099-12-31")
         pid = upsert_pseudonym(database, auftrag["id"], "Testfuchs", "code")
         token = make_token(settings, auftrag["id"], "Testfuchs", token_ablauf(settings, auftrag["expires"]))
@@ -132,7 +134,7 @@ def test_events_und_fremder_versuch(host):
 
 def test_kurs_material_und_xapi(host):
     client, settings, database, auftrag, auth, pid = host
-    launch = _attempt(client, auth, href="/klasse-05/kurse/oop-2026/")
+    launch = _attempt(client, auth, pos=1, href="/klasse-05/kurse/oop-2026/")
     assert launch["material"]["player"] == "h5p"
     assert launch["material"]["ref"]["material_id"] == "h5p:oop-2026"
     attempt_id = launch["attempt_id"]
@@ -149,3 +151,23 @@ def test_kurs_material_und_xapi(host):
     res = client.post("/api/player/xapi", headers=auth,
                        json={"attempt_id": legacy_launch["attempt_id"], "statements": [stmt]})
     assert res.status_code == 400
+
+
+def test_attempt_href_muss_zur_position_passen(host):
+    client, settings, database, auftrag, auth, pid = host
+    # href einer anderen Position -> 400
+    assert client.post("/api/player/attempts", headers=auth,
+                       json={"pos": 0, "href": "/klasse-05/kurse/oop-2026/"}).status_code == 400
+    # Katalog-Version v=7 landet in der Material-Version
+    launch = _attempt(client, auth)
+    assert launch["material"]["ref"]["version"] == "7"
+
+
+def test_nachrichtengroesse_begrenzt(host):
+    client, settings, database, auftrag, auth, pid = host
+    launch = _attempt(client, auth)
+    gross = dict(type="ggs-lernapp-result", version=1, app="a1", correct=1, total=1,
+                 withHelp=0, errors={}, durationMs=1, padding="x" * (20 * 1024))
+    antwort = client.post("/api/player/legacy", headers=auth,
+                          json={"attempt_id": launch["attempt_id"], "messages": [gross]}).json()
+    assert antwort == {"accepted": 0, "duplicate": 0, "rejected": 1}

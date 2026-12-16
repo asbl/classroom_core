@@ -8,6 +8,21 @@ def register_learning_routes(app: FastAPI) -> None:
         from .events import post_events
         return await post_events(request, app.state.settings, app.state.db)
 
+    # Player-Vertrag v1 (Phase 3): Versuche und Events des Hosts, Auth per cr-Ticket.
+    from . import player_host
+
+    @app.post("/api/player/attempts")
+    async def player_attempts_post(request: Request):
+        return await player_host.post_attempt(request, app.state.settings, app.state.db)
+
+    @app.post("/api/player/events")
+    async def player_events_post(request: Request):
+        return await player_host.post_events(request, app.state.settings, app.state.db)
+
+    @app.post("/api/player/legacy")
+    async def player_legacy_post(request: Request):
+        return await player_host.post_legacy(request, app.state.settings, app.state.db)
+
     # UserStorage: Häkchen/Fortschritt je Schülercode (nur kind='einzeln', sonst 403)
     @app.get("/api/userstorage")
     async def userstorage_get(request: Request):

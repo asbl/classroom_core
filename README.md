@@ -149,3 +149,20 @@ Festlegungen des Adapters:
   ruft der Host-Adapter `receive_legacy` aus seinem postMessage-Listener auf.
 - Unbekannte oder kaputte Legacy-Nachrichten lösen ValueError aus und werden vom
   Host geloggt, ohne den Versuch zu beschädigen.
+
+## Host-Anbindung (Phase 3)
+
+[player_host.py](src/classroom_core/player_host.py) führt den Vertrag serverseitig aus
+(Migration 4: Tabellen `player_attempts`, `player_events`). Endpunkte (nur am
+Classroom-Host, Auth per Bearer-cr-Ticket):
+
+| Endpunkt | Body | Ergebnis |
+|---|---|---|
+| `POST /api/player/attempts` | `{pos, href}` | `Launch` mit neuer `attempt_id`; Material wird über den Katalog aus dem Webroot aufgelöst (material_id `lernapp:<datei>`, sha256 der veröffentlichten Bytes) |
+| `POST /api/player/events` | `{attempt_id, events: [...]}` | fertige Vertrags-Events; Prüfung via `accept_event`, Dedup über `(attempt_id, event_id)` → `{accepted, duplicate, rejected}` |
+| `POST /api/player/legacy` | `{attempt_id, messages: [...]}` | Roh-Nachrichten der Apps, server-seitig via `adapters.translate_legacy` übersetzt, dann wie `events` |
+
+Ein Versuch gehört dem Pseudonym des Tickets; fremde `attempt_id` → 404. Rohantworten
+werden nirgends gespeichert. Browser-Adapter: `player-host.js` im classroom_frontend
+(prüft Origin und Absenderfenster, schickt Legacy-Nachrichten an `/api/player/legacy`).
+Tests: [test_player_host.py](tests/test_player_host.py).

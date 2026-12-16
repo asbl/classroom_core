@@ -26,7 +26,7 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from .adapters import legacy_material, translate_legacy
+from .adapters import PLAYER_H5P, h5p_material, legacy_material, translate_legacy, translate_xapi
 from .classroom_basis import (
     SECURITY_HEADERS,
     ClassroomError,
@@ -38,6 +38,21 @@ from .player import Activity, Launch, Material, accept_event
 
 MAX_MESSAGES = 1000
 _HREF_RE = re.compile(r"^/(klasse-(?:katalog|\d{2}))/apps/([a-z0-9_]+)\.html$")
+_KURS_RE = re.compile(r"^/(klasse-(?:katalog|\d{2}))/kurse/([a-z0-9][a-z0-9_-]{0,63})/?$")
+
+
+def _verzeichnis_sha256(verzeichnis: Path) -> str | None:
+    """Stabiler Inhalts-Hash eines veröffentlichten Kursverzeichnisses."""
+    try:
+        eintraege = sorted(
+            (str(p.relative_to(verzeichnis)), hashlib.sha256(p.read_bytes()).hexdigest())
+            for p in verzeichnis.rglob("*") if p.is_file()
+        )
+    except OSError:
+        return None
+    if not eintraege:
+        return None
+    return hashlib.sha256(json.dumps(eintraege, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def _jetzt() -> str:
@@ -49,23 +64,32 @@ def _fehler(e: ClassroomError) -> JSONResponse:
 
 
 def material_fuer_href(webroot: str, href: str) -> Material | None:
-    """Material-Katalog (Phase 3c): App-Datei unter /klasse-…/apps/ im Webroot.
+    """Material-Katalog: App-Datei unter /klasse-…/apps/ (Player lernapp) oder
+    H5P-Kurs unter /klasse-…/kurse/<slug>/ (Player h5p, Phase 4).
 
-    material_id und Titel aus dem Dateinamen, Version zunächst fest "1", sha256
-    über die veröffentlichten Bytes — dieselbe Datei ergibt immer dieselbe Version.
+    Version zunächst fest "1", sha256 über die veröffentlichten Bytes bzw. den
+    Verzeichnis-Hash des Kurses — derselbe Stand ergibt immer dieselbe Version.
     """
-    match = _HREF_RE.fullmatch(href or "")
-    if not match:
-        return None
-    datei = Path(webroot) / match.group(1) / "apps" / f"{match.group(2)}.html"
-    try:
-        data = datei.read_bytes()
-    except OSError:
-        return None
-    return legacy_material(
-        f"lernapp:{match.group(2)}", "1", hashlib.sha256(data).hexdigest(),
-        match.group(2).replace("_", " "),
-    )
+    href = href or ""
+    match = _HREF_RE.fullmatch(href)
+    if match:
+        datei = Path(webroot) / match.group(1) / "apps" / f"{match.group(2)}.html"
+        try:
+            data = datei.read_bytes()
+        except OSError:
+            return None
+        return legacy_material(
+            f"lernapp:{match.group(2)}", "1", hashlib.sha256(data).hexdigest(),
+            match.group(2).replace("_", " "),
+        )
+    match = _KURS_RE.fullmatch(href)
+    if match:
+        verzeichnis = Path(webroot) / match.group(1) / "kurse" / match.group(2)
+        digest = _verzeichnis_sha256(verzeichnis)
+        if digest is None:
+            return None
+        return h5p_material(f"h5p:{match.group(2)}", "1", digest, match.group(2).replace("-", " "))
+    return None
 
 
 def _auftrag_und_pseudonym(request: Request, settings, db: sqlite3.Connection) -> tuple[dict, int]:
@@ -220,6 +244,43 @@ async def post_legacy(request: Request, settings, db: sqlite3.Connection) -> JSO
             message = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
         try:
             raw_events.extend(e.model_dump_json() for e in translate_legacy(message, launch.attempt_id))
+        except (ValueError, RecursionError):
+            rejected += 1
+    counts = _store_events(db, launch, raw_events)
+    counts["rejected"] += rejected
+    return JSONResponse(counts, headers=SECURITY_HEADERS)
+
+
+async def post_xapi(request: Request, settings, db: sqlite3.Connection) -> JSONResponse:
+    """POST /api/player/xapi — H5P-xAPI-Statements (Player `h5p`, via adapters übersetzt)."""
+    try:
+        _, pid = _auftrag_und_pseudonym(request, settings, db)
+        body = await request.json()
+    except ClassroomError as e:
+        return _fehler(e)
+    except (ValueError, RecursionError):
+        return JSONResponse({"detail": "Body ist kein JSON."}, status_code=400, headers=SECURITY_HEADERS)
+    if not isinstance(body, dict):
+        return JSONResponse({"detail": "JSON-Objekt erwartet."}, status_code=400, headers=SECURITY_HEADERS)
+    try:
+        launch = _eigenes_launch(db, pid, body.get("attempt_id"))
+    except ClassroomError as e:
+        return _fehler(e)
+    if launch.material.player != PLAYER_H5P:
+        return JSONResponse({"detail": "Versuch gehört nicht zu einem h5p-Material."}, status_code=400,
+                            headers=SECURITY_HEADERS)
+    statements = body.get("statements")
+    if not isinstance(statements, list) or not statements or len(statements) > MAX_MESSAGES:
+        return JSONResponse({"detail": f"statements muss eine nicht leere Liste (max. {MAX_MESSAGES}) sein."},
+                            status_code=400, headers=SECURITY_HEADERS)
+    raw_events: list[str] = []
+    rejected = 0
+    for statement in statements:
+        if not isinstance(statement, dict):
+            rejected += 1
+            continue
+        try:
+            raw_events.extend(e.model_dump_json() for e in translate_xapi(statement, launch.attempt_id))
         except (ValueError, RecursionError):
             rejected += 1
     counts = _store_events(db, launch, raw_events)

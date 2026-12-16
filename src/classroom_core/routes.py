@@ -23,6 +23,10 @@ def register_learning_routes(app: FastAPI) -> None:
     async def player_legacy_post(request: Request):
         return await player_host.post_legacy(request, app.state.settings, app.state.db)
 
+    @app.post("/api/player/xapi")
+    async def player_xapi_post(request: Request):
+        return await player_host.post_xapi(request, app.state.settings, app.state.db)
+
     # UserStorage: Häkchen/Fortschritt je Schülercode (nur kind='einzeln', sonst 403)
     @app.get("/api/userstorage")
     async def userstorage_get(request: Request):

@@ -166,3 +166,31 @@ Ein Versuch gehört dem Pseudonym des Tickets; fremde `attempt_id` → 404. Roha
 werden nirgends gespeichert. Browser-Adapter: `player-host.js` im classroom_frontend
 (prüft Origin und Absenderfenster, schickt Legacy-Nachrichten an `/api/player/legacy`).
 Tests: [test_player_host.py](tests/test_player_host.py).
+
+## H5P als nativer Player (Phase 4)
+
+H5P-Kurse sind Materialien mit Player `h5p` und den Fähigkeiten `progress`, `answers`,
+`scoring`, `resume`, `completion`, `submission` (`H5P_CAPABILITIES`,
+[h5p_material](src/classroom_core/adapters.py)). Der Katalog löst Kurs-URLs
+`/klasse-…/kurse/<slug>/` auf (sha256 über den Verzeichnisinhalt), Apps weiterhin
+`/klasse-…/apps/<datei>.html` als Player `lernapp`.
+
+xAPI-Statements der H5P-Laufzeit werden serverseitig übersetzt
+(`translate_xapi` in [adapters.py](src/classroom_core/adapters.py)):
+
+| xAPI-Verb | Vertrags-Event |
+|---|---|
+| answered | `answered` (item_id aus der Objekt-ID) |
+| scored | `scored` (raw/max; raw fehlt → scaled×max) |
+| completed (mit Score) | `scored` + `completed` (passed aus success/scaled) |
+| passed / failed | `completed` mit passed true/false |
+| progressed | `progressed` (scaled oder extensions) |
+| suspended / resumed / submitted | gleichnamig |
+| attempted / interacted | ignoriert; Unbekanntes wird abgelehnt |
+
+Neuer Endpunkt `POST /api/player/xapi` {attempt_id, statements: [...]} — nur für Versuche
+mit Player `h5p`. event_id ist die Statement-ID (Dedup). Browser-seitig erkennt
+`player-host.js` xAPI-Nachrichten (verb+object) und schickt sie dorthin.
+Lehrkraft-Ansicht: `GET /classroom/api/player/{auftrag_id}` im classroom_frontend
+(neuester Stand je Pseudonym/Position/Ereignistyp). Tests: test_adapters.py,
+test_player_host.py, frontend tests/test_player_api.py.

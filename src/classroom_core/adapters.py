@@ -19,6 +19,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
@@ -27,8 +28,15 @@ from .player import Capability, Event, Identifier, Launch, Material, MaterialRef
 PLAYER_LEGACY = "lernapp"
 """Player-Name für bestehende HTML-Lernapps, die in einem iframe laufen."""
 
+PLAYER_H5P = "h5p"
+"""Player-Name für H5P-Kurse (Phase 4): nativ, spricht xAPI und wird in Vertrags-Events übersetzt."""
+
 LEGACY_CAPABILITIES: frozenset[Capability] = frozenset({"answers", "scoring", "completion"})
 """Was bestehende Lernapps liefern: Antwortkennungen, Rundenwertung, Abschluss."""
+
+H5P_CAPABILITIES: frozenset[Capability] = frozenset(
+    {"progress", "answers", "scoring", "resume", "completion", "submission"})
+"""Was H5P liefern kann: Fortschritt, Antworten, Wertung, Unterbrechung, Abgabe, Abschluss."""
 
 _LEGACY_RESULT_TYPE = "ggs-lernapp-result"
 _ID_ADAPTER = TypeAdapter(Identifier)
@@ -46,6 +54,23 @@ def legacy_material(
         protocol="classroom.player/1",
         ref=MaterialRef(material_id=material_id, version=version, sha256=sha256),
         player=PLAYER_LEGACY,
+        title=title,
+        capabilities=capabilities,
+    )
+
+
+def h5p_material(
+    material_id: str,
+    version: str,
+    sha256: str,
+    title: str,
+    capabilities: frozenset[Capability] = H5P_CAPABILITIES,
+) -> Material:
+    """Materialbeschreibung für einen H5P-Kurs."""
+    return Material(
+        protocol="classroom.player/1",
+        ref=MaterialRef(material_id=material_id, version=version, sha256=sha256),
+        player=PLAYER_H5P,
         title=title,
         capabilities=capabilities,
     )
@@ -192,6 +217,92 @@ def translate_legacy(raw: str | bytes, attempt_id: str) -> list[Event]:
             return round_events(LegacyRound.model_validate(report.data), attempt_id, event_id)
         raise ValueError(f"Unbekannter report-Typ {report.type!r}")
     raise ValueError("Unbekanntes Legacy-Format")
+
+
+_XAPI_IGNORED = {"attempted", "interacted"}
+"""xAPI-Verben ohne Entsprechung im Vertrag: werden nicht übersetzt, aber auch nicht abgelehnt."""
+
+
+def _xapi_verb(statement: dict) -> str:
+    verb = statement.get("verb")
+    if not isinstance(verb, dict) or not isinstance(verb.get("id"), str):
+        raise ValueError("xAPI-Statement ohne Verb-ID")
+    return verb["id"].rsplit("/", 1)[-1].split("?", 1)[0].lower()
+
+
+def _xapi_item_id(statement: dict) -> str:
+    obj = statement.get("object")
+    object_id = obj.get("id") if isinstance(obj, dict) else None
+    if not isinstance(object_id, str) or not object_id:
+        raise ValueError("xAPI-Statement ohne Objekt-ID")
+    name = urlsplit(object_id).path.rsplit("/", 1)[-1] or object_id
+    try:
+        return _ID_ADAPTER.validate_python(name)
+    except ValidationError:
+        return hashlib.sha256(object_id.encode("utf-8")).hexdigest()[:32]
+
+
+def _num(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def translate_xapi(statement: dict, attempt_id: str) -> list[Event]:
+    """Übersetzt ein H5P-xAPI-Statement in Vertrags-Events (Phase 4, Player `h5p`).
+
+    Verben: answered, scored, completed, passed, failed, progressed, suspended,
+    resumed, submitted. attempted/interacted werden ignoriert, Unbekanntes abgelehnt.
+    event_id ist die Statement-ID (Dedup bei erneuter Zustellung).
+    """
+    if not isinstance(statement, dict):
+        raise ValueError("xAPI-Statement ist kein JSON-Objekt")
+    canonical = json.dumps(statement, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    sid = statement.get("id")
+    event_id = _legacy_id(sid, canonical) if isinstance(sid, str) and sid else _content_id(canonical)
+    verb = _xapi_verb(statement)
+    if verb in _XAPI_IGNORED:
+        return []
+    result = statement.get("result") if isinstance(statement.get("result"), dict) else {}
+    score = result.get("score") if isinstance(result.get("score"), dict) else {}
+    raw, maximum, scaled = _num(score.get("raw")), _num(score.get("max")), _num(score.get("scaled"))
+    events: list[Event] = []
+    if verb == "answered":
+        events.append(_event(attempt_id, event_id, {"type": "answered", "item_id": _xapi_item_id(statement)}))
+    elif verb == "scored":
+        if maximum is None or maximum <= 0:
+            raise ValueError("scored ohne gültiges Maximum")
+        earned = raw if raw is not None else (scaled * maximum if scaled is not None else 0.0)
+        events.append(_event(attempt_id, f"{event_id}-scored",
+                             {"type": "scored", "earned": earned, "maximum": maximum}))
+    elif verb == "completed":
+        if maximum is not None and maximum > 0:
+            earned = raw if raw is not None else (scaled * maximum if scaled is not None else 0.0)
+            events.append(_event(attempt_id, f"{event_id}-scored",
+                                  {"type": "scored", "earned": earned, "maximum": maximum}))
+        passed = None
+        if result.get("success") is True or (scaled is not None and scaled >= 0.999):
+            passed = True
+        elif result.get("success") is False or scaled is not None:
+            passed = False
+        events.append(_event(attempt_id, f"{event_id}-completed", {"type": "completed", "passed": passed}))
+    elif verb == "passed":
+        events.append(_event(attempt_id, event_id, {"type": "completed", "passed": True}))
+    elif verb == "failed":
+        events.append(_event(attempt_id, event_id, {"type": "completed", "passed": False}))
+    elif verb == "progressed":
+        fraction = scaled if scaled is not None else _num(
+            (result.get("extensions") or {}).get("https://h5p.org/x-api/progress"))
+        if fraction is None or not 0 <= fraction <= 1:
+            raise ValueError("progressed ohne gültigen Fortschritt")
+        events.append(_event(attempt_id, event_id, {"type": "progressed", "fraction": fraction}))
+    elif verb == "suspended":
+        events.append(_event(attempt_id, event_id, {"type": "suspended"}))
+    elif verb == "resumed":
+        events.append(_event(attempt_id, event_id, {"type": "resumed"}))
+    elif verb == "submitted":
+        events.append(_event(attempt_id, event_id, {"type": "submitted"}))
+    else:
+        raise ValueError(f"Unbekanntes xAPI-Verb {verb!r}")
+    return events
 
 
 class LegacyLernappPlayer:

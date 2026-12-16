@@ -33,6 +33,10 @@ def host(tmp_path, monkeypatch):
     app_dir = webroot / "klasse-05" / "apps"
     app_dir.mkdir(parents=True)
     (app_dir / "a1_test.html").write_bytes(APP_HTML)
+    kurs_dir = webroot / "klasse-05" / "kurse" / "oop-2026"
+    kurs_dir.mkdir(parents=True)
+    (kurs_dir / "index.html").write_bytes(b"<html>kurs</html>")
+    (kurs_dir / "content.h5p").write_bytes(b"{}")
     monkeypatch.setenv("OM_WEBROOT", str(webroot))
     settings = Settings.from_env()
     instances.provision(settings, tmp_path / "initial", split=False)
@@ -124,3 +128,24 @@ def test_events_und_fremder_versuch(host):
     antwort = client.post("/api/player/legacy", headers=auth,
                           json={"attempt_id": attempt_id, "messages": ["kaputt", '{"v":1}']}).json()
     assert antwort["rejected"] == 2 and antwort["accepted"] == 0
+
+
+def test_kurs_material_und_xapi(host):
+    client, settings, database, auftrag, auth, pid = host
+    launch = _attempt(client, auth, href="/klasse-05/kurse/oop-2026/")
+    assert launch["material"]["player"] == "h5p"
+    assert launch["material"]["ref"]["material_id"] == "h5p:oop-2026"
+    attempt_id = launch["attempt_id"]
+    stmt = dict(id="s1", verb={"id": "http://adlnet.gov/expapi/verbs/completed"},
+                object={"id": "https://h5p.test/kurse/oop-2026"}, result={"success": True})
+    antwort = client.post("/api/player/xapi", headers=auth,
+                          json={"attempt_id": attempt_id, "statements": [stmt, "kaputt"]}).json()
+    assert antwort == {"accepted": 1, "duplicate": 0, "rejected": 1}
+    row = database.execute("SELECT type, data FROM player_events WHERE attempt_id = ?",
+                           (attempt_id,)).fetchone()
+    assert row[0] == "completed" and json.loads(row[1])["passed"] is True
+    # xAPI gegen einen lernapp-Versuch ist 400
+    legacy_launch = _attempt(client, auth, href="/klasse-05/apps/a1_test.html")
+    res = client.post("/api/player/xapi", headers=auth,
+                       json={"attempt_id": legacy_launch["attempt_id"], "statements": [stmt]})
+    assert res.status_code == 400

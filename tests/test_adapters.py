@@ -152,3 +152,52 @@ def test_capability_enforced(capability, raw):
     with pytest.raises(ValueError, match=capability):
         player.receive_legacy(raw)
     player.stop()
+
+
+def xapi(verb, object_id="https://h5p.test/content/aufgabe-3", result=None, sid="550e8400-e29b-41d4-a716-446655440000", **extra):
+    body = dict(id=sid, verb={"id": f"http://adlnet.gov/expapi/verbs/{verb}"},
+                object={"id": object_id}, **({"result": result} if result is not None else {}))
+    return body | extra
+
+
+def test_xapi_verb_mapping():
+    from classroom_core.adapters import translate_xapi
+    ev = translate_xapi(xapi("answered"), "try-1")
+    assert ev[0].data.type == "answered" and ev[0].data.item_id == "aufgabe-3"
+    assert ev[0].event_id == "550e8400-e29b-41d4-a716-446655440000"
+    ev = translate_xapi(xapi("scored", result={"score": {"raw": 2, "max": 3, "scaled": 0.66}}), "try-1")
+    assert ev[0].data.type == "scored" and (ev[0].data.earned, ev[0].data.maximum) == (2.0, 3.0)
+    ev = translate_xapi(xapi("completed", result={"success": True, "score": {"raw": 3, "max": 3}}), "try-1")
+    assert [e.data.type for e in ev] == ["scored", "completed"] and ev[1].data.passed is True
+    assert translate_xapi(xapi("passed"), "try-1")[0].data.passed is True
+    assert translate_xapi(xapi("failed"), "try-1")[0].data.passed is False
+    ev = translate_xapi(xapi("progressed", result={"score": {"scaled": 0.5}}), "try-1")
+    assert ev[0].data.type == "progressed" and ev[0].data.fraction == 0.5
+    assert translate_xapi(xapi("suspended"), "try-1")[0].data.type == "suspended"
+    assert translate_xapi(xapi("resumed"), "try-1")[0].data.type == "resumed"
+    assert translate_xapi(xapi("submitted"), "try-1")[0].data.type == "submitted"
+
+
+def test_xapi_ignored_and_rejected():
+    from classroom_core.adapters import translate_xapi
+    assert translate_xapi(xapi("attempted"), "try-1") == []
+    assert translate_xapi(xapi("interacted"), "try-1") == []
+    with pytest.raises(ValueError):
+        translate_xapi(xapi("scored", result={"score": {"raw": 1}}), "try-1")   # kein Maximum
+    with pytest.raises(ValueError):
+        translate_xapi(xapi("progressed"), "try-1")                            # kein Fortschritt
+    with pytest.raises(ValueError):
+        translate_xapi(xapi("wat"), "try-1")
+    with pytest.raises(ValueError):
+        translate_xapi({"verb": {"id": "http://adlnet.gov/expapi/verbs/answered"}}, "try-1")  # ohne Objekt
+    # Statement-ID nicht Identifier-konform -> Hash als event_id
+    ev = translate_xapi(xapi("submitted", sid="kein id!"), "try-1")
+    assert len(ev[0].event_id) == 32
+
+
+def test_h5p_material_capabilities():
+    from classroom_core.adapters import H5P_CAPABILITIES, PLAYER_H5P, h5p_material
+    m = h5p_material("h5p:oop-2026", "1", "b" * 64, "OOP 2026")
+    assert m.player == PLAYER_H5P
+    assert {"progress", "resume", "submission"} <= m.capabilities
+    assert m.capabilities == H5P_CAPABILITIES

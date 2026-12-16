@@ -59,3 +59,65 @@ Persönliche Codes speichern Lernstände serverseitig. Gemeinsame Klassencodes
 geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
 lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.
 Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests.
+
+## Player-Vertrag v1
+
+Das optionale Modul [player.py](src/classroom_core/player.py) beschreibt Material,
+Aktivität, Start und Ereignisse. Es registriert keine Routen. Bestehende
+Lernapp-Events und xAPI bleiben unverändert. Ein ausführbares Beispiel mit
+Test-Player steht in [test_player.py](tests/test_player.py).
+
+### Veröffentlichung und Start
+
+- Ein Material hat eine stabile ID. Jede Veröffentlichung erhält eine feste
+  Version und den SHA-256-Hash der veröffentlichten Paketbytes. Der Herausgeber
+  muss den Hash berechnen, beim Laden prüfen und alte Versionen verfügbar halten.
+  Eine einmal vergebene Kombination aus ID und Version darf er nicht überschreiben.
+- Eine Aktivität bindet genau diese drei Werte. Mehrere Aktivitäten dürfen
+  dieselbe Version verwenden. Der Host löst die Referenz aus seinem Katalog auf.
+  Ein Start mit abweichender Version oder anderem Hash schlägt fehl.
+- Der Host autorisiert den Versuch und vergibt eine eindeutige attempt_id.
+  start_player wählt über den Namen im Material eine lokal registrierte
+  Fabrik aus und erzeugt pro Start einen Adapter. Der Aufrufer beendet ihn mit
+  stop(). Das Python-Protokoll ist für vertrauenswürdige Adapter gedacht.
+  Ein Browseradapter muss Absenderfenster und Origin prüfen und beim Beenden
+  die Verbindung schließen. Material darf keine Module dynamisch nachladen lassen.
+
+### Nachrichten
+
+Material, Launch und Event tragen jeweils die Protokollkennung classroom.player/1.
+Diese ist unabhängig von der Inhaltsversion. Inkompatible Änderungen benötigen
+eine neue Kennung. JSON-Schemas lassen sich direkt aus dem Vertrag erzeugen.
+
+```python
+from classroom_core.player import Event, Launch, Material
+
+schemas = {model.__name__: model.model_json_schema() for model in (Material, Launch, Event)}
+```
+
+Der Adapter sendet UTF-8-JSON über emit. Beispiel für einen Abschluss ohne
+Aussage über den Lernerfolg.
+
+```json
+{"protocol":"classroom.player/1","attempt_id":"try-1","event_id":"e1","data":{"type":"completed"}}
+```
+
+| Ereignis | Fähigkeit | Nutzdaten in data zusätzlich zu type |
+|---|---|---|
+| started | immer | keine |
+| progressed | progress | fraction zwischen 0 und 1 |
+| answered | answers | item_id ohne Rohantwort |
+| scored | scoring | earned zwischen 0 und maximum, maximum positiv |
+| suspended, resumed | resume | keine |
+| completed | completion | optional passed, unbekannt bei null |
+| submitted | submission | keine |
+
+feedback kündigt die Anzeige von Rückmeldungen an. Zustände, Abgaben und
+Feedbacktexte benötigen eigene geschützte Speicherwege. Ein Punktestand
+bewirkt keinen automatischen Abschluss.
+
+Der Host erhält über receive nur strukturell geprüfte Ereignisse zum gestarteten
+Versuch mit unterstützter Fähigkeit. Er muss beim Speichern Wiederholungen anhand
+von (attempt_id, event_id) erkennen, die Gültigkeit der Sitzung und die Reihenfolge
+prüfen und bewertungsrelevante Ergebnisse fachlich verifizieren. Bei erneuter
+Zustellung bleibt die event_id gleich. Der Vertrag selbst speichert keine Daten.

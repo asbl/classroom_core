@@ -121,3 +121,31 @@ Versuch mit unterstützter Fähigkeit. Er muss beim Speichern Wiederholungen anh
 von (attempt_id, event_id) erkennen, die Gültigkeit der Sitzung und die Reihenfolge
 prüfen und bewertungsrelevante Ergebnisse fachlich verifizieren. Bei erneuter
 Zustellung bleibt die event_id gleich. Der Vertrag selbst speichert keine Daten.
+
+## Adapter für bestehende Lernapps (Phase 2)
+
+Das Modul [adapters.py](src/classroom_core/adapters.py) schließt die bestehenden
+Mathe- und Informatik-Lernapps an den Vertrag an, ohne die Apps zu ändern. Der
+Player-Name lautet `lernapp`; [test_adapters.py](tests/test_adapters.py) ist die
+Referenzimplementierung samt Tests.
+
+| Legacy-Nachricht | Ursprung | Vertrags-Events |
+|---|---|---|
+| postMessage `ggs-lernapp-result` {app, mode, level, correct, total, withHelp, errors, durationMs} | Mathe-Apps (core/embed.js) am Rundenende | `scored` (earned=correct, maximum=total), `completed` (passed=None) |
+| report.js task {v, id, ts, type:"task", data:{task, answer, …}} | Informatik-Apps (core/erweiterungen/report.js) | `answered` mit item_id=task; Rohantworten und Protokollsätze werden verworfen |
+| report.js round {v, id, ts, type:"round", data:{correct, total, withHelp, durationMs, …}} | Informatik-Apps am Rundenende | `scored`, `completed` (passed=None) |
+
+Festlegungen des Adapters:
+
+- Legacy-Materialien deklarieren die Fähigkeiten `answers`, `scoring`, `completion`
+  (`LEGACY_CAPABILITIES`). Sie kennen keine Bestehensgrenze, daher ist `passed`
+  immer `None`; `progress`, `resume`, `submission` und `feedback` bleiben außen vor.
+- Die event_id eines report.js-Events wird übernommen (Dedup bei erneuter
+  Zustellung); Nachrichten ohne konforme ID (z. B. `ggs-lernapp-result`) erhalten
+  eine ID aus dem SHA-256 des Inhalts — erneutes Senden derselben Nachricht bleibt
+  idempotent.
+- `LegacyLernappPlayer` ist der Referenz-Player: `start` emittet `started`,
+  `receive_legacy` übersetzt eine Roh-Nachricht der App, `stop` beendet. Im Browser
+  ruft der Host-Adapter `receive_legacy` aus seinem postMessage-Listener auf.
+- Unbekannte oder kaputte Legacy-Nachrichten lösen ValueError aus und werden vom
+  Host geloggt, ohne den Versuch zu beschädigen.

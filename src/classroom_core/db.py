@@ -213,7 +213,31 @@ def _migration_3(db: sqlite3.Connection) -> None:
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_event_id ON events(code_id, event_id)")
 
 
-MIGRATIONS = (_migration_1, _migration_2, _migration_3)
+def _migration_4(db: sqlite3.Connection) -> None:
+    """Player-Vertrag v1 (Phase 3): Versuche und Vertrags-Events des Hosts.
+
+    player_attempts bindet einen Versuch an Pseudonym + Aktivität + Material
+    (material als JSON). player_events speichert Vertrags-Events mit Dedup über
+    PRIMARY KEY(attempt_id, event_id) — erneute Zustellung bleibt idempotent.
+    """
+    db.execute("""CREATE TABLE IF NOT EXISTS player_attempts (
+  attempt_id TEXT PRIMARY KEY,
+  pseudonym_id INTEGER NOT NULL REFERENCES classroom_pseudonyme(id) ON DELETE CASCADE,
+  activity_id TEXT NOT NULL,
+  material TEXT NOT NULL,              -- JSON des Material-Vertrags
+  erstellt TEXT NOT NULL
+)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS player_events (
+  attempt_id TEXT NOT NULL REFERENCES player_attempts(attempt_id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  data TEXT NOT NULL,                  -- JSON des Event-Payloads
+  received TEXT NOT NULL,
+  PRIMARY KEY(attempt_id, event_id)
+)""")
+
+
+MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

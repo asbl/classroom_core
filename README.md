@@ -59,3 +59,146 @@ Persönliche Codes speichern Lernstände serverseitig. Gemeinsame Klassencodes
 geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
 lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.
 Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests.
+
+## Paketstruktur `classroom_core.player`
+
+- [player/contract.py](src/classroom_core/player/contract.py) — reiner Vertrag (Material, Launch, Event, accept_event, start_player)
+- [player/legacy.py](src/classroom_core/player/legacy.py) — Adapter für bestehende Lernapps (Player `lernapp`)
+- [player/xapi.py](src/classroom_core/player/xapi.py) — H5P/xAPI-Adapter (Player `h5p`)
+- [player/catalog.py](src/classroom_core/player/catalog.py) — Material-Auflösung aus Webroot-URLs
+- [player/host.py](src/classroom_core/player/host.py) — Endpunkte und Speicherung am Classroom-Host
+
+## Player-Vertrag v1
+
+Das optionale Modul [player.py](src/classroom_core/player.py) beschreibt Material,
+Aktivität, Start und Ereignisse. Es registriert keine Routen. Bestehende
+Lernapp-Events und xAPI bleiben unverändert. Ein ausführbares Beispiel mit
+Test-Player steht in [test_player.py](tests/test_player.py).
+
+### Veröffentlichung und Start
+
+- Ein Material hat eine stabile ID. Jede Veröffentlichung erhält eine feste
+  Version und den SHA-256-Hash der veröffentlichten Paketbytes. Der Herausgeber
+  muss den Hash berechnen, beim Laden prüfen und alte Versionen verfügbar halten.
+  Eine einmal vergebene Kombination aus ID und Version darf er nicht überschreiben.
+- Eine Aktivität bindet genau diese drei Werte. Mehrere Aktivitäten dürfen
+  dieselbe Version verwenden. Der Host löst die Referenz aus seinem Katalog auf.
+  Ein Start mit abweichender Version oder anderem Hash schlägt fehl.
+- Der Host autorisiert den Versuch und vergibt eine eindeutige attempt_id.
+  start_player wählt über den Namen im Material eine lokal registrierte
+  Fabrik aus und erzeugt pro Start einen Adapter. Der Aufrufer beendet ihn mit
+  stop(). Das Python-Protokoll ist für vertrauenswürdige Adapter gedacht.
+  Ein Browseradapter muss Absenderfenster und Origin prüfen und beim Beenden
+  die Verbindung schließen. Material darf keine Module dynamisch nachladen lassen.
+
+### Nachrichten
+
+Material, Launch und Event tragen jeweils die Protokollkennung classroom.player/1.
+Diese ist unabhängig von der Inhaltsversion. Inkompatible Änderungen benötigen
+eine neue Kennung. JSON-Schemas lassen sich direkt aus dem Vertrag erzeugen.
+
+```python
+from classroom_core.player import Event, Launch, Material
+
+schemas = {model.__name__: model.model_json_schema() for model in (Material, Launch, Event)}
+```
+
+Der Adapter sendet UTF-8-JSON über emit. Beispiel für einen Abschluss ohne
+Aussage über den Lernerfolg.
+
+```json
+{"protocol":"classroom.player/1","attempt_id":"try-1","event_id":"e1","data":{"type":"completed"}}
+```
+
+| Ereignis | Fähigkeit | Nutzdaten in data zusätzlich zu type |
+|---|---|---|
+| started | immer | keine |
+| progressed | progress | fraction zwischen 0 und 1 |
+| answered | answers | item_id ohne Rohantwort |
+| scored | scoring | earned zwischen 0 und maximum, maximum positiv |
+| suspended, resumed | resume | keine |
+| completed | completion | optional passed, unbekannt bei null |
+| submitted | submission | keine |
+
+feedback kündigt die Anzeige von Rückmeldungen an. Zustände, Abgaben und
+Feedbacktexte benötigen eigene geschützte Speicherwege. Ein Punktestand
+bewirkt keinen automatischen Abschluss.
+
+Der Host erhält über receive nur strukturell geprüfte Ereignisse zum gestarteten
+Versuch mit unterstützter Fähigkeit. Er muss beim Speichern Wiederholungen anhand
+von (attempt_id, event_id) erkennen, die Gültigkeit der Sitzung und die Reihenfolge
+prüfen und bewertungsrelevante Ergebnisse fachlich verifizieren. Bei erneuter
+Zustellung bleibt die event_id gleich. Der Vertrag selbst speichert keine Daten.
+
+## Adapter für bestehende Lernapps (Phase 2)
+
+Das Modul [player/legacy.py](src/classroom_core/player/legacy.py) schließt die bestehenden
+Mathe- und Informatik-Lernapps an den Vertrag an, ohne die Apps zu ändern. Der
+Player-Name lautet `lernapp`; [test_adapters.py](tests/test_adapters.py) ist die
+Referenzimplementierung samt Tests.
+
+| Legacy-Nachricht | Ursprung | Vertrags-Events |
+|---|---|---|
+| postMessage `ggs-lernapp-result` {app, mode, level, correct, total, withHelp, errors, durationMs} | Mathe-Apps (core/embed.js) am Rundenende | `scored` (earned=correct, maximum=total), `completed` (passed=None) |
+| report.js task {v, id, ts, type:"task", data:{task, answer, …}} | Informatik-Apps (core/erweiterungen/report.js) | `answered` mit item_id=task; Rohantworten und Protokollsätze werden verworfen |
+| report.js round {v, id, ts, type:"round", data:{correct, total, withHelp, durationMs, …}} | Informatik-Apps am Rundenende | `scored`, `completed` (passed=None) |
+
+Festlegungen des Adapters:
+
+- Legacy-Materialien deklarieren die Fähigkeiten `answers`, `scoring`, `completion`
+  (`LEGACY_CAPABILITIES`). Sie kennen keine Bestehensgrenze, daher ist `passed`
+  immer `None`; `progress`, `resume`, `submission` und `feedback` bleiben außen vor.
+- Die event_id eines report.js-Events wird übernommen (Dedup bei erneuter
+  Zustellung); Nachrichten ohne konforme ID (z. B. `ggs-lernapp-result`) erhalten
+  eine ID aus dem SHA-256 des Inhalts — erneutes Senden derselben Nachricht bleibt
+  idempotent.
+- `LegacyLernappPlayer` ist der Referenz-Player: `start` emittet `started`,
+  `receive_legacy` übersetzt eine Roh-Nachricht der App, `stop` beendet. Im Browser
+  ruft der Host-Adapter `receive_legacy` aus seinem postMessage-Listener auf.
+- Unbekannte oder kaputte Legacy-Nachrichten lösen ValueError aus und werden vom
+  Host geloggt, ohne den Versuch zu beschädigen.
+
+## Host-Anbindung (Phase 3)
+
+[player_host.py](src/classroom_core/player/host.py) führt den Vertrag serverseitig aus
+(Migration 4: Tabellen `player_attempts`, `player_events`). Endpunkte (nur am
+Classroom-Host, Auth per Bearer-cr-Ticket):
+
+| Endpunkt | Body | Ergebnis |
+|---|---|---|
+| `POST /api/player/attempts` | `{pos, href}` | `Launch` mit neuer `attempt_id`; Material wird über den Katalog aus dem Webroot aufgelöst (material_id `lernapp:<datei>`, sha256 der veröffentlichten Bytes) |
+| `POST /api/player/events` | `{attempt_id, events: [...]}` | fertige Vertrags-Events; Prüfung via `accept_event`, Dedup über `(attempt_id, event_id)` → `{accepted, duplicate, rejected}` |
+| `POST /api/player/legacy` | `{attempt_id, messages: [...]}` | Roh-Nachrichten der Apps, server-seitig via `player.legacy` übersetzt, dann wie `events` |
+
+Ein Versuch gehört dem Pseudonym des Tickets; fremde `attempt_id` → 404. Rohantworten
+werden nirgends gespeichert. Browser-Adapter: `player-host.js` im classroom_frontend
+(prüft Origin und Absenderfenster, schickt Legacy-Nachrichten an `/api/player/legacy`).
+Tests: [test_player_host.py](tests/test_player_host.py).
+
+## H5P als nativer Player (Phase 4)
+
+H5P-Kurse sind Materialien mit Player `h5p` und den Fähigkeiten `progress`, `answers`,
+`scoring`, `resume`, `completion`, `submission` (`H5P_CAPABILITIES`,
+[h5p_material](src/classroom_core/player/xapi.py)). Der Katalog löst Kurs-URLs
+`/klasse-…/kurse/<slug>/` auf (sha256 über den Verzeichnisinhalt), Apps weiterhin
+`/klasse-…/apps/<datei>.html` als Player `lernapp`.
+
+xAPI-Statements der H5P-Laufzeit werden serverseitig übersetzt
+(`translate_xapi` in [player/xapi.py](src/classroom_core/player/xapi.py)):
+
+| xAPI-Verb | Vertrags-Event |
+|---|---|
+| answered | `answered` (item_id aus der Objekt-ID) |
+| scored | `scored` (raw/max; raw fehlt → scaled×max) |
+| completed (mit Score) | `scored` + `completed` (passed aus success/scaled) |
+| passed / failed | `completed` mit passed true/false |
+| progressed | `progressed` (scaled oder extensions) |
+| suspended / resumed / submitted | gleichnamig |
+| attempted / interacted | ignoriert; Unbekanntes wird abgelehnt |
+
+Neuer Endpunkt `POST /api/player/xapi` {attempt_id, statements: [...]} — nur für Versuche
+mit Player `h5p`. event_id ist die Statement-ID (Dedup). Browser-seitig erkennt
+`player-host.js` xAPI-Nachrichten (verb+object) und schickt sie dorthin.
+Lehrkraft-Ansicht: `GET /classroom/api/player/{auftrag_id}` im classroom_frontend
+(neuester Stand je Pseudonym/Position/Ereignistyp). Tests: test_adapters.py,
+test_player_host.py, frontend tests/test_player_api.py.

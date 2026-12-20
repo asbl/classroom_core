@@ -61,7 +61,10 @@ Der Import `h5p-courses.preview/1` verwendet den Kurs-Slug als `CollectionId` un
 Paket-SHA256. Bei einem anderen Player bleibt die vorhandene `ref` unverändert die
 Material-ID. Diese Referenz enthält keinen erfundenen Hash und folgt der aktuellen
 Version. Ein Kurs-Slug ist damit Teil der Identität; eine spätere Umbenennung braucht
-einen ausdrücklich gepflegten Alias, keine stille Neufassung.
+einen ausdrücklich gepflegten Alias, keine stille Neufassung. Die in Kursquellen vorkommenden
+Schreibweisen `mathe:` und `lernapp:` werden nicht stillschweigend angeglichen. Auch das
+Mapping zwischen der bisherigen Kurs-URL-ID `h5p:<kurs-slug>` und den einzelnen
+Aktivitäts-IDs bleibt für Release-Leser und Laufzeit ausdrücklich zu entscheiden.
 
 ## Struktur
 

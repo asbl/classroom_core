@@ -123,6 +123,18 @@ def test_externe_varianten_bleiben_am_einsatz():
     assert titles == {"App", "App in anderer Variante"}
 
 
+def test_materialreferenzen_werden_nicht_normalisiert():
+    payload = _payload()
+    for chapter in payload["course"]["chapters"]:
+        for activity in chapter["activities"]:
+            if activity["player"] != "h5p":
+                activity["ref"] = "mathe:a1_plaettchenfeld"
+    catalog = from_course_preview(payload)
+    assert "mathe:a1_plaettchenfeld" in catalog.items
+    assert EXTERNAL not in catalog.items
+    assert len(catalog.placements("mathe:a1_plaettchenfeld")) == 2
+
+
 def test_fehlende_kapitel_und_pakete_werden_abgelehnt():
     payload = _payload()
     _find_activity(payload, "a1")["package"] = None

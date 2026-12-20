@@ -80,7 +80,22 @@ def test_url_policy():
         pruefe_url("https://user:geheim@plugin.example.org/", resolver=OEFFENTLICH)
     with pytest.raises(ValueError):
         pruefe_url("https://plugin.example.org/", resolver=_resolver("169.254.169.254"))
-    # Entwicklung: HTTP auf Loopback nur mit allow_private, ohne DNS-Auflösung.
+    # allow_private hebt die Sperre nur für Loopback auf, nie für andere private Bereiche.
+    with pytest.raises(ValueError, match="Private"):
+        pruefe_url("https://intern.example.org/", allow_private=True, resolver=PRIVAT)
+    with pytest.raises(ValueError, match="Loopback"):
+        pruefe_url("https://localhost:8443/", resolver=_resolver("127.0.0.1"))
+    assert pruefe_url("https://localhost:8443/x", allow_private=True,
+                     resolver=_resolver("127.0.0.1")) == "https://localhost:8443/x"
+    # Die Auflösung läuft immer — auch mit allow_private muss der Host auflösbar sein.
+    def _kaputt(*args, **kwargs):
+        raise OSError("kein DNS")
+    with pytest.raises(ValueError, match="löst nicht auf"):
+        pruefe_url("https://plugin.example.org/", allow_private=True, resolver=_kaputt)
+    # Hostnamen sind ASCII-only (kein Unicode-/Punycode-Trick).
+    with pytest.raises(ValueError, match="Hostname"):
+        pruefe_url("https://plügin.example.org/", resolver=OEFFENTLICH)
+    # Entwicklung: HTTP auf Loopback nur mit allow_private.
     assert pruefe_url("http://127.0.0.1:8000/x", allow_private=True) == "http://127.0.0.1:8000/x"
     assert pruefe_url("http://localhost:8000", allow_private=True) == "http://localhost:8000"
     with pytest.raises(ValueError, match="HTTP"):
@@ -240,3 +255,33 @@ def test_installieren_ohne_token_verweigert(umgebung, tmp_path):
         with pytest.raises(ValueError, match="Token"):
             installieren(database, umgebung, Manifest.model_validate(_manifest()),
                          "https://plugin.example.org/m", "", None)
+
+
+def test_lehrer_loeschen_setzt_plugin_lehrer_id_auf_null(umgebung, tmp_path):
+    """Migration 7: ON DELETE SET NULL — Lehrer-Löschung scheitert nicht mehr am Plugin-FK."""
+    with closing(db.connect(tmp_path / "test.sqlite3")) as database:
+        with database:
+            database.execute("INSERT INTO classroom_lehrer(username, passwort_hash, rolle, created)"
+                             " VALUES ('lehrkraft', 'hash', 'lehrer', '2026-01-01')")
+            lehrer_id = database.execute("SELECT id FROM classroom_lehrer"
+                                         " WHERE username='lehrkraft'").fetchone()[0]
+        installieren(database, umgebung, Manifest.model_validate(_manifest()),
+                     "https://plugin.example.org/m", "tok", lehrer_id)
+        with database:
+            database.execute("DELETE FROM classroom_lehrer WHERE id=?", (lehrer_id,))
+        row = database.execute("SELECT lehrer_id FROM classroom_plugins"
+                               " WHERE plugin_id='dungeonmaster'").fetchone()
+        assert row is not None and row[0] is None  # Plugin bleibt, Referenz wird NULL
+
+
+def test_plugin_directory_url_validierung(umgebung, monkeypatch):
+    """OM_PLUGIN_DIRECTORY_URL wird schon in from_env auf Scheme/Host geprüft."""
+    monkeypatch.setenv("OM_PLUGIN_DIRECTORY_URL", "https://directory.example.org/plugins.json")
+    assert Settings.from_env().plugin_directory_url == "https://directory.example.org/plugins.json"
+    for ungueltig in ("ftp://directory.example.org/x", "https://user:pw@directory.example.org/",
+                      "http://directory.example.org/plugins.json", "https://"):
+        monkeypatch.setenv("OM_PLUGIN_DIRECTORY_URL", ungueltig)
+        with pytest.raises(RuntimeError, match="OM_PLUGIN_DIRECTORY_URL"):
+            Settings.from_env()
+    monkeypatch.setenv("OM_PLUGIN_DIRECTORY_URL", "http://localhost:8099/plugins.json")
+    assert Settings.from_env().plugin_directory_url == "http://localhost:8099/plugins.json"

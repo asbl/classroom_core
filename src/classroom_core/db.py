@@ -323,7 +323,38 @@ def _migration_6(db: sqlite3.Connection) -> None:
 )""")
 
 
-MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6)
+def _migration_7(db: sqlite3.Connection) -> None:
+    """classroom_plugins.lehrer_id erhält ON DELETE SET NULL.
+
+    Ohne die Aktion scheitert das Löschen einer Lehrkraft am Foreign Key,
+    sobald sie ein Plugin installiert hat. SQLite kann Constraints nicht
+    nachträglich ändern — die Tabelle wird dazu neu aufgebaut.
+    """
+    db.execute("""CREATE TABLE classroom_plugins_new (
+  id INTEGER PRIMARY KEY,
+  plugin_id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  manifest_url TEXT NOT NULL,
+  api_base TEXT NOT NULL,
+  join_url TEXT NOT NULL,
+  capabilities TEXT NOT NULL DEFAULT '[]',   -- JSON-Liste, z. B. ["status","launch"]
+  token_enc TEXT NOT NULL,
+  lehrer_id INTEGER REFERENCES classroom_lehrer(id) ON DELETE SET NULL,
+  created TEXT NOT NULL
+)""")
+    db.execute("""INSERT INTO classroom_plugins_new
+  (id, plugin_id, name, version, manifest_url, api_base, join_url, capabilities, token_enc,
+   lehrer_id, created)
+  SELECT id, plugin_id, name, version, manifest_url, api_base, join_url, capabilities, token_enc,
+         lehrer_id, created
+  FROM classroom_plugins""")
+    db.execute("DROP TABLE classroom_plugins")
+    db.execute("ALTER TABLE classroom_plugins_new RENAME TO classroom_plugins")
+
+
+MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
+              _migration_7)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

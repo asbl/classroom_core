@@ -17,8 +17,8 @@ Ablauf:
 
 Sicherheit (Server-zu-Server über öffentliche Netze):
 - nur HTTPS (HTTP nur mit `allow_private` für Loopback in Entwicklung/Tests),
-- SSRF-Schutz: private, Loopback-, Link-Local- und reservierte Adressen werden
-  abgelehnt, sofern nicht ausdrücklich `allow_private` gesetzt ist,
+- SSRF-Schutz: Die Adresse wird immer aufgelöst; private, Link-Local- und
+  reservierte Bereiche werden abgelehnt, Loopback nur mit `allow_private`,
 - Manifest, api_base und join_url müssen dieselbe Herkunft (Scheme + Host + Port)
   haben — ein Manifest kann so nicht auf fremde interne Ziele zeigen,
 - keine Redirects, Timeouts und Größenlimits, Token nie in HTML oder Logs.
@@ -113,7 +113,9 @@ def pruefe_url(url: str, allow_private: bool = False, resolver=None) -> str:
     """Normalisiert eine Plugin-URL oder wirft ValueError.
 
     HTTPS ist Pflicht; HTTP nur mit allow_private und Loopback-Host (Entwicklung).
-    Ohne allow_private müssen alle auflösbaren Adressen öffentlich sein.
+    Der Hostname wird immer aufgelöst: Ohne allow_private müssen alle Adressen
+    öffentlich sein, mit allow_private kommt Loopback hinzu — andere private
+    Bereiche (10/8, 172.16/12, 192.168/16 u. a.) bleiben immer gesperrt.
     `resolver` ist für Tests injizierbar (Standard: socket.getaddrinfo).
     """
     if not isinstance(url, str) or len(url) > 500:
@@ -124,7 +126,7 @@ def pruefe_url(url: str, allow_private: bool = False, resolver=None) -> str:
     if teil.username or teil.password or teil.fragment:
         raise ValueError("URL ohne Zugangsdaten und Fragment erwartet.")
     host = teil.hostname
-    if not all(c.isalnum() or c in ".-" for c in host):
+    if not host.isascii() or not all(c.isalnum() or c in ".-" for c in host):
         raise ValueError("Ungültiger Hostname.")
     loopback_name = host.lower() in ("localhost",) or host.endswith(".localhost")
     try:
@@ -137,22 +139,24 @@ def pruefe_url(url: str, allow_private: bool = False, resolver=None) -> str:
         port = teil.port
     except ValueError:
         raise ValueError("Ungültiger Port.") from None
-    if not allow_private:
-        aufloesen = resolver or socket.getaddrinfo
+    aufloesen = resolver or socket.getaddrinfo
+    try:
+        eintraege = aufloesen(host, port or (443 if teil.scheme == "https" else 80),
+                              type=socket.SOCK_STREAM)
+    except OSError:
+        raise ValueError("Hostname löst nicht auf.") from None
+    if not eintraege:
+        raise ValueError("Hostname löst nicht auf.")
+    for eintrag in eintraege:
         try:
-            eintraege = aufloesen(host, port or (443 if teil.scheme == "https" else 80),
-                                  type=socket.SOCK_STREAM)
-        except OSError:
-            raise ValueError("Hostname löst nicht auf.") from None
-        if not eintraege:
-            raise ValueError("Hostname löst nicht auf.")
-        for eintrag in eintraege:
-            try:
-                ip = ipaddress.ip_address(eintrag[4][0])
-            except ValueError:
-                raise ValueError("Ungültige Adresse.") from None
-            if not _ist_oeffentlich(ip):
-                raise ValueError("Private oder interne Adressen sind nicht erlaubt.")
+            ip = ipaddress.ip_address(eintrag[4][0])
+        except ValueError:
+            raise ValueError("Ungültige Adresse.") from None
+        if ip.is_loopback:
+            if not allow_private:
+                raise ValueError("Loopback-Adressen sind nur mit allow_private erlaubt.")
+        elif not _ist_oeffentlich(ip):
+            raise ValueError("Private oder interne Adressen sind nicht erlaubt.")
     netloc = host + (f":{port}" if port else "")
     pfad = teil.path.rstrip("/")
     return f"{teil.scheme}://{netloc}{pfad}"

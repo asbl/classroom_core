@@ -195,6 +195,14 @@ class Settings:
                 raise RuntimeError('OM_SPIELE_FERN_URL ist ungültig')
             if ziel.scheme == 'http' and ziel.hostname not in ('127.0.0.1', 'localhost', '::1'):
                 raise RuntimeError('HTTP für OM_SPIELE_FERN_URL ist nur auf Loopback erlaubt')
+        plugin_directory_url = _env("OM_PLUGIN_DIRECTORY_URL").rstrip("/")
+        if plugin_directory_url:
+            ziel = urlsplit(plugin_directory_url)
+            if (ziel.scheme not in ('http', 'https') or not ziel.hostname or ziel.query or ziel.fragment
+                    or ziel.username or ziel.password):
+                raise RuntimeError('OM_PLUGIN_DIRECTORY_URL ist ungültig')
+            if ziel.scheme == 'http' and ziel.hostname not in ('127.0.0.1', 'localhost', '::1'):
+                raise RuntimeError('HTTP für OM_PLUGIN_DIRECTORY_URL ist nur auf Loopback erlaubt')
         settings = cls(
             product=product,
             base_url=(_env("OM_BASE_URL") or default_url).rstrip("/"),
@@ -215,7 +223,7 @@ class Settings:
             spiele_fern_url=spiele_fern_url,
             spiele_fern_code=spiele_fern_code,
             spiele_fern_admin=spiele_fern_admin,
-            plugin_directory_url=_env("OM_PLUGIN_DIRECTORY_URL").rstrip("/"),
+            plugin_directory_url=plugin_directory_url,
             plugin_allow_private=_env("OM_PLUGIN_ALLOW_PRIVATE") == "1",
         )
         # LTI 1.3 über plain HTTP wäre angreifbar (id_token im Klartext-POST): nur HTTPS erlauben

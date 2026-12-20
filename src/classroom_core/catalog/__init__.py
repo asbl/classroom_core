@@ -1,19 +1,31 @@
 """Inhaltskatalog `classroom.catalog/1` — öffentlicher Einstieg (ADR 0001).
 
-- model:       ContentItem, Placement, Collection, Catalog
+- model:       ContentItem, ContentVersion, Placement, Section, Collection, Catalog
 - manifest_v1: verlustfreie Abbildung Klassenmanifest Schema 1 <-> Katalog
 - reader:      CatalogReader-Schnittstelle und Webroot-Leser für den Altbestand
 """
 
-from .manifest_v1 import from_manifest_v1, item_fields_v1, material_id_v1, placement_v1, to_manifest_v1
+from .manifest_v1 import (
+    conflicts_v1,
+    datei_pfad,
+    from_manifest_v1,
+    item_fields_v1,
+    material_id_v1,
+    placement_v1,
+    to_manifest_v1,
+    version_fields_v1,
+)
 from .model import (
     CATALOG_SCHEMA,
     Catalog,
     Collection,
     ContentItem,
+    ContentVersion,
     FileRef,
     Placement,
+    PlacementRef,
     Section,
+    thaw,
 )
 from .reader import CatalogReader, WebrootCatalogReader, webroot_reader
 
@@ -23,14 +35,20 @@ __all__ = [
     "CatalogReader",
     "Collection",
     "ContentItem",
+    "ContentVersion",
     "FileRef",
     "Placement",
+    "PlacementRef",
     "Section",
     "WebrootCatalogReader",
+    "conflicts_v1",
+    "datei_pfad",
     "from_manifest_v1",
     "item_fields_v1",
     "material_id_v1",
     "placement_v1",
+    "thaw",
     "to_manifest_v1",
+    "version_fields_v1",
     "webroot_reader",
 ]

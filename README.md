@@ -66,14 +66,22 @@ Classroom ist die einzige schreibende Instanz für Inhalte; Material und Kurse w
 Ansichten darauf ([ADR 0001](docs/adr/0001-classroom-als-inhaltsautoritaet.md)).
 [catalog/](src/classroom_core/catalog/) beschreibt Inhalte formatunabhängig:
 
-- `ContentItem` mit stabiler Material-ID (`lernapp:<datei>`, `doc:<klasse>:h-<PDF-Pfad-Hash>`,
-  `foerder:<klasse>:<id>`, `extern:h-…`), Dateien nach Rolle, Player, Version und sha256
-- `Collection` (Stunde, später Kurs) mit geordneten `Placement`-Einsätzen
-- `Catalog` je Bereich; `find_collections` löst Kennung, frühere Kennung oder Datum auf
+- `ContentItem`: stabile Material-ID (`lernapp:<datei>`, `doc:<klasse>:h-<Hash des normalisierten
+  PDF-Pfads>`, `foerder:<klasse>:<id>`, `extern:h-…`), Fachangaben, Rolle, Sichtbarkeit, Aliasse
+- `ContentVersion`: unveränderlicher Stand mit Dateien nach Rolle, `revision` (Schema 1: `v`),
+  `sha256` und Player-Startdatei; ein abweichender Stand ergibt eine neue Version
+- `Placement`: Einsatz mit eigener Kennung `<stunde>:<bereich>:<schlüssel>`, gepinnter Version
+  und den früheren Schlüsseln gespeicherter Daten (`om:<stunde>:<set>`, `<set>`, `<datum>|<name>`)
+- `Collection` (Stunde oder Kurs) mit `Section`-Abschnitten: Bereiche einer Stunde
+  (`material`, `uebungen`, `foerder`) oder Kurskapitel
+- `Catalog` je Bereich: `find_collections` (Kennung, frühere Kennung, Datum, `<datum>|<einheit>`),
+  `find_placements` (Einsatzkennung oder früherer Schlüssel), `item` (auch über Aliasse)
 
-Klassenmanifeste Schema 1 werden verlustfrei abgebildet:
-`to_manifest_v1(from_manifest_v1(m, "klasse-05")) == m`. Weichen Einsätze desselben
-Inhalts in ihren Metadaten ab, meldet `Catalog.conflicts()` sie. Lesen über
+Alle Objekte sind tief unveränderlich (Tupel, schreibgeschützte Mappings), ein zwischengespeicherter
+Katalog kann geteilt werden. Klassenmanifeste Schema 1 werden verlustfrei abgebildet:
+`to_manifest_v1(from_manifest_v1(m, "klasse-05")) == m`. Nur dafür nötige Angaben (abgeleitete
+Stundenkennungen, abweichende Metadaten desselben Inhalts) stehen gekapselt in
+`Catalog.legacy_v1`; `conflicts_v1()` meldet die Abweichungen. Lesen über
 `webroot_reader(webroot).catalog("klasse-05")`; neue Konsumenten verwenden die
 `CatalogReader`-Schnittstelle statt `manifest.json`. Auch `stats.load_manifest` liest seit 0.3.0
 über den Katalog: Es liefert die Schema-1-Projektion als eigene Kopie und vergleicht sie bei

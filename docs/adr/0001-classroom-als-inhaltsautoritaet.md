@@ -43,18 +43,35 @@ Damit ist die Aussage „Die Veröffentlichung bleibt bei Material“ in
 
 | Inhalt | ID |
 |---|---|
-| Lernapp der Klasse | `lernapp:<datei>` (gleich wie `player/catalog.py`) |
+| Lernapp | `lernapp:<datei>` (gleich wie `player/catalog.py`); Kopien sind Versionen |
 | andere Online-Übung | `extern:h-<hash der URL ohne Query>` |
-| Material (Arbeitsblatt, Lösung …) | `doc:<klasse>:h-<hash des PDF-Pfads>` |
+| Material (Arbeitsblatt, Lösung …) | `doc:<klasse>:h-<hash des normalisierten PDF-Pfads>` |
 | Förderangebot | `foerder:<klasse>:<id>` |
 
-Material wird über den PDF-Pfad identifiziert (`doc:<klasse>:h-<hash>`), weil `name` nur
-innerhalb einer Stunde eindeutig ist. Bei Apps beschreiben `app_titel`, `thumb` und `titel`
-die Variante (Modus/Stufe) und gehören zum Einsatz. Nicht darstellbare Namen werden gehasht
-(`…:h-<sha256[:24]>`). Bestehende Stunden-
-kennungen (`id`, `id_alt`, abgeleitete `std-…`) bleiben unverändert und sind als
-`collection_id`/`aliases` auflösbar. Weichen Einsätze desselben Inhalts in ihren
-Metadaten ab, hält der Katalog das als `Placement.overrides` fest (`Catalog.conflicts()`).
+Material wird über den PDF-Pfad identifiziert, weil `name` nur innerhalb einer Stunde
+eindeutig ist. Der Pfad wird vorher auf den Pfad relativ zum Webroot normalisiert, damit
+relative, absolute und URL-Schreibweisen derselben Datei dieselbe ID ergeben. Nicht
+darstellbare Namen werden gehasht (`…:h-<sha256[:24]>`).
+
+## Struktur
+
+- **Inhalt und Version sind getrennt.** `ContentItem` trägt Identität und Fachangaben,
+  `ContentVersion` den unveränderlichen Stand (Dateien, `revision`, `sha256`, Startdatei).
+  Ein Einsatz pinnt eine Version oder folgt der aktuellen. Grundlage für Release und Rollback.
+- **Einsätze haben eine eigene Kennung** `<stunde>:<bereich>:<schlüssel>` und führen die
+  Schlüssel, unter denen gespeicherte Daten sie ansprechen (`om:<stunde>:<set>`, `<set>`,
+  `<datum>|<name>`). Abgleich mit `manifest_index` und den Lösungsschlüsseln auf dem
+  veröffentlichten Bestand: alle 656 Index- und alle Lösungsschlüssel aufgelöst.
+- **Ein Abschnittskonzept** für Stunden (Bereiche `material`, `uebungen`, `foerder`) und
+  Kurse (Kapitel mit Termin, optional, ausgeblendet).
+- **Tief unveränderlich**, damit ein zwischengespeicherter Katalog geteilt werden kann.
+- **Altformat gekapselt:** Nur für die Rückübersetzung nötige Angaben stehen in
+  `Catalog.legacy_v1`, dessen Aufbau ausschließlich `manifest_v1.py` kennt. Bei Apps
+  beschreiben `app_titel`, `thumb` und `titel` die Variante (Modus/Stufe) und gehören zum
+  Einsatz; weichen Inhaltsangaben desselben Inhalts ab, meldet `conflicts_v1()` das.
+- **Sichtbarkeit** ist Teil des Inhalts (`public`/`teacher`). Schema-1-Manifeste sind
+  öffentlich ausgeliefert, ihr Inhalt ist daher `public`; zeitgesteuerte Lösungsfreigaben
+  wendet die View zur Laufzeit an.
 
 ## Offene Entscheidungen
 
@@ -72,12 +89,18 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
 ## Umsetzungsschritte
 
 1. Katalogkern und Schema-1-Abbildung, Webroot-Leser (erledigt mit diesem ADR).
-2. Konsumenten in Core und Frontend auf `CatalogReader` umstellen; Golden-Master-Tests
+2. Ein Zugriffsweg für alle Konsumenten in Core und Frontend; Golden-Master-Tests
    für die bestehenden Auswertungen. Erledigt mit Core/Frontend 0.3.0: `stats.load_manifest`
    liefert die Schema-1-Projektion des Katalogs, Klassenlisten kommen aus
    `webroot_reader().scopes()`, der doppelte Manifestleser im Frontend entfällt. Golden Master
    auf den veröffentlichten Manifesten klasse-05/-10/-12 bytegleich. Offen: App-Katalog
    `klasse-katalog/katalog.json` und `player/catalog.py` lesen noch Dateien direkt.
+   Strukturumbau nach Audit (20.12.2026): Inhalt/Version getrennt, Einsatzkennungen mit
+   Altschlüsseln, ein Abschnittskonzept, tiefe Unveränderlichkeit, Altformat gekapselt,
+   Pfadnormalisierung, Sichtbarkeit, Prüfung überschneidender Angaben. Golden Master
+   weiterhin bytegleich. Noch nicht umgesetzt: Schema-1-Wissen liegt weiter in
+   `publish._manifest` (online-material), `manifest.py`, `catalog/manifest_v1.py` und
+   `player/catalog.py`; die Konsumenten arbeiten noch mit Schema-1-Dicts, nicht mit dem Modell.
 3. Kursraum-Import in den Katalog (Collection-Typ `course`).
 4. Release-Endpunkt in Classroom, Pilotklasse und Pilotkurs.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).

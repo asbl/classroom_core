@@ -45,10 +45,13 @@ Damit ist die Aussage „Die Veröffentlichung bleibt bei Material“ in
 |---|---|
 | Lernapp der Klasse | `lernapp:<datei>` (gleich wie `player/catalog.py`) |
 | andere Online-Übung | `extern:h-<hash der URL ohne Query>` |
-| Material (Arbeitsblatt, Lösung …) | `doc:<klasse>:<name>` |
+| Material (Arbeitsblatt, Lösung …) | `doc:<klasse>:h-<hash des PDF-Pfads>` |
 | Förderangebot | `foerder:<klasse>:<id>` |
 
-Nicht darstellbare Namen werden gehasht (`…:h-<sha256[:24]>`). Bestehende Stunden-
+Material wird über den PDF-Pfad identifiziert (`doc:<klasse>:h-<hash>`), weil `name` nur
+innerhalb einer Stunde eindeutig ist. Bei Apps beschreiben `app_titel`, `thumb` und `titel`
+die Variante (Modus/Stufe) und gehören zum Einsatz. Nicht darstellbare Namen werden gehasht
+(`…:h-<sha256[:24]>`). Bestehende Stunden-
 kennungen (`id`, `id_alt`, abgeleitete `std-…`) bleiben unverändert und sind als
 `collection_id`/`aliases` auflösbar. Weichen Einsätze desselben Inhalts in ihren
 Metadaten ab, hält der Katalog das als `Placement.overrides` fest (`Catalog.conflicts()`).
@@ -70,7 +73,11 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
 
 1. Katalogkern und Schema-1-Abbildung, Webroot-Leser (erledigt mit diesem ADR).
 2. Konsumenten in Core und Frontend auf `CatalogReader` umstellen; Golden-Master-Tests
-   für die bestehenden Auswertungen.
+   für die bestehenden Auswertungen. Erledigt mit Core/Frontend 0.3.0: `stats.load_manifest`
+   liefert die Schema-1-Projektion des Katalogs, Klassenlisten kommen aus
+   `webroot_reader().scopes()`, der doppelte Manifestleser im Frontend entfällt. Golden Master
+   auf den veröffentlichten Manifesten klasse-05/-10/-12 bytegleich. Offen: App-Katalog
+   `klasse-katalog/katalog.json` und `player/catalog.py` lesen noch Dateien direkt.
 3. Kursraum-Import in den Katalog (Collection-Typ `course`).
 4. Release-Endpunkt in Classroom, Pilotklasse und Pilotkurs.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).

@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .catalog.reader import webroot_reader
 from .manifest import app_stunde, einsatz_key, einsatz_teile, stunden_aliasse, stunden_id
 
 # Zeitangaben ohne Zone (Manifest-`due`, Anzeige im Dashboard) meinen Schulzeit.
@@ -48,18 +47,11 @@ def lokalzeit(ts: int, muster: str) -> str:
 
 
 def load_manifest(webroot, klasse: str) -> dict | None:
-    # Klasse validieren und Pfad auf das Webroot beschränken (Symlinks eingeschlossen)
-    if not re.fullmatch(r"klasse-\d{2}", str(klasse or "")):
-        return None
-    base = Path(webroot).resolve()
-    path = (base / str(klasse) / "manifest.json").resolve()
-    if not path.is_relative_to(base):
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) and data.get("schema") == 1 else None
-    except (OSError, ValueError):
-        return None
+    """Veröffentlichtes Klassenmanifest (Schema 1) über den Inhaltskatalog (ADR 0001).
+
+    Die Klasse wird validiert und der Pfad auf das Webroot beschränkt (Symlinks eingeschlossen).
+    Jeder Aufruf erhält eine eigene Kopie; Änderungen durch Aufrufer wirken nicht zurück."""
+    return webroot_reader(webroot).manifest_v1(klasse)
 
 
 def manifest_index(manifest: dict | None) -> dict:

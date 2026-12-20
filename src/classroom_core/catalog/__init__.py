@@ -5,7 +5,7 @@
 - reader:      CatalogReader-Schnittstelle und Webroot-Leser für den Altbestand
 """
 
-from .manifest_v1 import from_manifest_v1, item_fields_v1, placement_v1, to_manifest_v1
+from .manifest_v1 import from_manifest_v1, item_fields_v1, material_id_v1, placement_v1, to_manifest_v1
 from .model import (
     CATALOG_SCHEMA,
     Catalog,
@@ -15,7 +15,7 @@ from .model import (
     Placement,
     Section,
 )
-from .reader import CatalogReader, WebrootCatalogReader
+from .reader import CatalogReader, WebrootCatalogReader, webroot_reader
 
 __all__ = [
     "CATALOG_SCHEMA",
@@ -29,6 +29,8 @@ __all__ = [
     "WebrootCatalogReader",
     "from_manifest_v1",
     "item_fields_v1",
+    "material_id_v1",
     "placement_v1",
     "to_manifest_v1",
+    "webroot_reader",
 ]

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import html
 import re
-from pathlib import Path
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, Response
 
+from .catalog import webroot_reader
 from .stats import klassen_name, lokalzeit, parse_due
 
 CSS = """
@@ -230,13 +230,8 @@ def _webroot(app) -> str:
 
 
 def _klassen(app) -> list[str]:
-    """Klassen mit veröffentlichtem Manifest im Webroot (für Filter und Vorschau)."""
-    try:
-        root = Path(_webroot(app))
-        return sorted(p.name for p in root.iterdir()
-                      if p.is_dir() and p.name.startswith("klasse-") and (p / "manifest.json").is_file())
-    except OSError:
-        return []
+    """Klassen mit veröffentlichtem Inhalt (für Filter und Vorschau), aus dem Inhaltskatalog."""
+    return webroot_reader(_webroot(app)).scopes()
 
 
 def _e(value) -> str:

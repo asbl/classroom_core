@@ -7,9 +7,14 @@ Angaben ohne kanonische Entsprechung bleiben unverändert in `meta` bzw. `attrs`
 Stabile Material-IDs:
 - Online-Übung mit Lernapp der Klasse: `lernapp:<datei>` (wie player/catalog.py)
 - andere Online-Übung: `extern:h-<hash der URL ohne Query>`
-- Material (Arbeitsblatt, Lösung …): `doc:<klasse>:<name>`
+- Material (Arbeitsblatt, Lösung …): `doc:<klasse>:h-<hash des PDF-Pfads>`; `name` ist nur
+  innerhalb einer Stunde eindeutig (mehrere Stunden haben z. B. ein eigenes `slide.qmd`)
 - Förderangebot: `foerder:<klasse>:<id>`
 Nicht darstellbare Namen werden gehasht (`h-…`), damit die ID gültig und deterministisch bleibt.
+
+Was einen Inhalt beschreibt und was zum Einsatz gehört, folgt dem veröffentlichten Bestand
+(klasse-05/-10/-12, Dezember 2026): Je App variieren `app_titel`, `thumb`, `titel`, `url`, `set`
+und `gruppe` mit Modus und Stufe, `app`, `app_thema`, Fachangaben, `v` und `sha256` nie.
 """
 
 from __future__ import annotations
@@ -30,24 +35,31 @@ _SLOT = {category: slot for slot, category in _CATEGORY.items()}
 # Quellfeld -> kanonisches Feld, je Bereich. Nur nichtleere Texte werden übernommen.
 _FIELDS = {
     "material": {"titel": "title", "kind": "kind", "lizenz": "license", "subject": "subject",
-                 "topic_id": "topic", "subtopic": "subtopic", "v": "version"},
-    "uebungen": {"app_titel": "title", "subject": "subject", "topic_id": "topic",
-                 "subtopic": "subtopic", "v": "version"},
+                 "topic_id": "topic", "subtopic": "subtopic", "v": "version", "sha256": "sha256"},
+    "uebungen": {"subject": "subject", "topic_id": "topic", "subtopic": "subtopic", "v": "version",
+                 "sha256": "sha256"},
     "foerder": {"titel": "title"},
 }
 _FILES = {"material": ("pdf", "thumb", "html"), "uebungen": (), "foerder": ("pdf",)}
-# Bei Übungen beschreiben nur diese Felder die App; Set, Titel, URL, Pflicht usw. gehören zum Einsatz.
-# Bei Material und Förderung beschreibt jedes Feld den Inhalt selbst.
-_UEBUNG_INHALT = frozenset({"app", "app_titel", "app_thema", "subject", "topic_id", "subtopic", "v"})
+# Bei Übungen beschreiben nur diese Felder die App; Variante (Titel, Vorschau, URL), Set, Pflicht usw.
+# gehören zum Einsatz. Beim Material sind nur die stundenlokalen Schlüssel Einsatzangaben,
+# bei Förderangeboten beschreibt jedes Feld den Inhalt.
+_UEBUNG_INHALT = frozenset({"app", "app_thema", "subject", "topic_id", "subtopic", "v", "sha256"})
+_MATERIAL_EINSATZ = frozenset({"name", "zu"})
 _STUNDE = {"titel": "title", "datum": "date", "due": "due"}
 
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,96}")
 _ALIAS_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}")
+_SHA256_RE = re.compile(r"[a-f0-9]{64}")
 _APP_RE = re.compile(r"(/klasse-(?:\d{2}|katalog))?/apps/([a-z0-9_]+)\.html")
 
 
 def _text(value: Any) -> bool:
     return isinstance(value, str) and 1 <= len(value) <= 2048
+
+
+def _kanonisch(key: str, value: Any) -> bool:
+    return bool(_SHA256_RE.fullmatch(value)) if key == "sha256" and isinstance(value, str) else _text(value)
 
 
 def _hash(value: Any) -> str:
@@ -58,9 +70,17 @@ def _kennung(prefix: str, raw: Any) -> str:
     return f"{prefix}:{raw}" if isinstance(raw, str) and _NAME_RE.fullmatch(raw) else f"{prefix}:h-{_hash(raw)}"
 
 
+def material_id_v1(slot: str, entry: dict, scope: str) -> str:
+    """Stabile Material-ID eines Schema-1-Eintrags (material, uebungen oder foerder)."""
+    return _identitaet(slot, entry, scope)[0]
+
+
 def _identitaet(slot: str, entry: dict, scope: str) -> tuple[str, str | None, str | None]:
     """(material_id, player, entry) eines Einsatzes."""
     if slot == "material":
+        pdf = entry.get("pdf")
+        if _text(pdf):
+            return f"doc:{scope}:h-{_hash(pdf)}", None, None
         return _kennung(f"doc:{scope}", entry.get("name")), None, None
     if slot == "foerder":
         return _kennung(f"foerder:{scope}", entry.get("id")), None, None
@@ -76,16 +96,19 @@ def _identitaet(slot: str, entry: dict, scope: str) -> tuple[str, str | None, st
 
 
 def _inhalt_und_einsatz(slot: str, entry: dict) -> tuple[dict, dict]:
-    if slot != "uebungen":
-        return dict(entry), {}
-    return ({k: v for k, v in entry.items() if k in _UEBUNG_INHALT},
-            {k: v for k, v in entry.items() if k not in _UEBUNG_INHALT})
+    if slot == "uebungen":
+        return ({k: v for k, v in entry.items() if k in _UEBUNG_INHALT},
+                {k: v for k, v in entry.items() if k not in _UEBUNG_INHALT})
+    if slot == "material":
+        return ({k: v for k, v in entry.items() if k not in _MATERIAL_EINSATZ},
+                {k: v for k, v in entry.items() if k in _MATERIAL_EINSATZ})
+    return dict(entry), {}
 
 
 def _item(material_id: str, slot: str, inhalt: dict, player: str | None, start: str | None) -> ContentItem:
     felder, meta, dateien = {}, {}, []
     for key, value in inhalt.items():
-        if key in _FIELDS[slot] and _text(value):
+        if key in _FIELDS[slot] and _kanonisch(key, value):
             felder[_FIELDS[slot][key]] = value
         elif key in _FILES[slot] and _text(value):
             dateien.append(FileRef(role=key, href=value))

@@ -47,6 +47,7 @@ class ContentItem(_Model):
     kind: Text | None = None          # feinere Art aus dem Quellformat (worksheet, loesung, start …)
     title: Text | None = None
     version: Text | None = None
+    sha256: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")   # Inhalts-Hash (Player-Vertrag)
     player: Slug | None = None        # Player-Vertrag classroom.player/1, z. B. "lernapp"
     entry: Text | None = None         # Startdatei des Players (abgeleitet, nicht Teil des Quellformats)
     files: tuple[FileRef, ...] = ()

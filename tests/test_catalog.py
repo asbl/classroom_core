@@ -13,7 +13,9 @@ from classroom_core.catalog import (
     ContentItem,
     WebrootCatalogReader,
     from_manifest_v1,
+    material_id_v1,
     to_manifest_v1,
+    webroot_reader,
 )
 from classroom_core.manifest import stunden_id
 
@@ -27,7 +29,7 @@ MANIFEST = {
          "material": [
              {"name": "ab-mult", "titel": "Malreihen", "kind": "worksheet", "fertig": True, "online": True,
               "pdf": "/klasse-05/pdf/ab-mult.pdf", "thumb": "/klasse-05/thumb/ab-mult.png", "lizenz": "CC BY 4.0",
-              "lizenz_gesperrt": False,
+              "lizenz_gesperrt": False, "sha256": "ab" * 32,
               "diagnose": [{"nr": "1", "text": "Ich kann malnehmen.", "tipp": "Übe Set 1",
                             "ziel": {"blatt": "ab-mult", "seite": 1, "aufgabe": "1a"}}]},
              {"name": "ab-mult-loesung", "titel": "Lösungen: Malreihen", "kind": "loesung", "zu": "ab-mult",
@@ -37,11 +39,13 @@ MANIFEST = {
          "uebungen": [
              {"set": "s1", "titel": "Nr. 1 Malreihen", "url": "/klasse-05/apps/m5_mal.html?set=om%3Astd2%3As1&stunde=std2",
               "pflicht": True, "app": "m5_mal.html", "app_titel": "Malreihen", "subject": "mathe",
-              "topic_id": "arithmetik", "gruppe": "Malreihen", "v": "0123456789abcdef",
+              "topic_id": "arithmetik", "gruppe": "Malreihen", "v": "0123456789abcdef", "sha256": "cd" * 32,
+              "thumb": "apps/vorschau/m5_mal--standard.jpg",
               "erklaerungen": [{"id": "e1", "titel": "So geht's"}]},
              {"set": "s2", "titel": "Nr. 2 Malreihen", "url": "/klasse-05/apps/m5_mal.html?modus=schnell",
               "pflicht": False, "app": "m5_mal.html", "app_titel": "Malreihen", "subject": "mathe",
-              "topic_id": "arithmetik", "v": "0123456789abcdef"},
+              "topic_id": "arithmetik", "v": "0123456789abcdef", "sha256": "cd" * 32,
+              "app_titel": "Malreihen · Schnell"},
              {"set": "ext", "titel": "Extern", "url": "https://example.org/tool?x=1", "pflicht": False},
          ],
          "foerder": [{"id": "f-mal", "titel": "Malreihen fördern", "pdf": "/klasse-05/pdf/f-mal.pdf"},
@@ -51,11 +55,16 @@ MANIFEST = {
          "material": [{"name": "ab-mult", "titel": "Malreihen", "kind": "worksheet", "fertig": True,
                        "online": True, "pdf": "/klasse-05/pdf/ab-mult.pdf",
                        "thumb": "/klasse-05/thumb/ab-mult.png", "lizenz": "CC BY 4.0", "lizenz_gesperrt": False,
+                       "sha256": "ab" * 32,
                        "diagnose": [{"nr": "1", "text": "Ich kann malnehmen.", "tipp": "Übe Set 1",
                                      "ziel": {"blatt": "ab-mult", "seite": 1, "aufgabe": "1a"}}]}],
          "uebungen": [{"set": "s1", "titel": "Set 1", "url": "/apps/m5_mal.html?set=s1", "pflicht": True}]},
     ],
 }
+
+
+BLATT = material_id_v1("material", {"pdf": "/klasse-05/pdf/ab-mult.pdf"}, "klasse-05")
+LOESUNG = material_id_v1("material", {"pdf": "/klasse-05/pdf/ab-mult-loesung.pdf"}, "klasse-05")
 
 
 def roundtrip(manifest, scope="klasse-05"):
@@ -83,24 +92,32 @@ def test_inhalte_einmal_im_katalog():
     katalog, _ = roundtrip(MANIFEST)
     extern = [key for key in katalog.items if key.startswith("extern:h-")]
     assert len(extern) == 1
-    assert sorted(set(katalog.items) - set(extern)) == [
-        "doc:klasse-05:ab-mult", "doc:klasse-05:ab-mult-loesung",
-        "foerder:klasse-05:f-mal", "foerder:klasse-05:fehlt", "lernapp:m5_mal"]
+    assert sorted(set(katalog.items) - set(extern)) == sorted([
+        BLATT, LOESUNG, "foerder:klasse-05:f-mal", "foerder:klasse-05:fehlt", "lernapp:m5_mal"])
     assert len(katalog.placements("lernapp:m5_mal")) == 3
-    assert len(katalog.placements("doc:klasse-05:ab-mult")) == 2
+    assert len(katalog.placements(BLATT)) == 2
+    assert BLATT.startswith("doc:klasse-05:h-")
 
 
 def test_kanonische_felder():
     katalog, _ = roundtrip(MANIFEST)
-    blatt = katalog.items["doc:klasse-05:ab-mult"]
+    blatt = katalog.items[BLATT]
     assert (blatt.category, blatt.kind, blatt.title, blatt.license) == ("material", "worksheet", "Malreihen", "CC BY 4.0")
     assert blatt.file("pdf") == "/klasse-05/pdf/ab-mult.pdf" and blatt.file("html") is None
+    assert blatt.sha256 == "ab" * 32 and blatt.meta["diagnose"][0]["nr"] == "1"
     app = katalog.items["lernapp:m5_mal"]
     assert (app.category, app.player, app.entry, app.version) == ("exercise", "lernapp", "/klasse-05/apps/m5_mal.html",
                                                                   "0123456789abcdef")
-    assert (app.title, app.subject, app.topic) == ("Malreihen", "mathe", "arithmetik")
+    assert (app.sha256, app.subject, app.topic, app.meta) == ("cd" * 32, "mathe", "arithmetik", {"app": "m5_mal.html"})
+    # Titel und Vorschau beschreiben die Variante (Modus/Stufe) und bleiben beim Einsatz
+    assert app.title is None
+    erste = katalog.collections[0].entries
+    assert [e.attrs.get("app_titel") for e in erste if e.material_id == app.material_id] == ["Malreihen", "Malreihen · Schnell"]
+    # Name und Bezug auf das Arbeitsblatt gelten nur innerhalb der Stunde
+    loesung = next(e for e in erste if e.material_id == LOESUNG)
+    assert loesung.attrs == {"name": "ab-mult-loesung", "zu": "ab-mult"}
     # leere Lizenz und fehlendes Förder-PDF bleiben Quellangaben, keine kanonischen Werte
-    assert katalog.items["doc:klasse-05:ab-mult-loesung"].license is None
+    assert katalog.items[LOESUNG].license is None
     assert katalog.items["foerder:klasse-05:fehlt"].meta["pdf"] is None
 
 
@@ -249,3 +266,78 @@ def test_webroot_leser_folgt_keinem_symlink_nach_aussen(tmp_path):
     leser = WebrootCatalogReader(root)
     assert leser.scopes() == []
     assert leser.catalog("klasse-05") is None
+
+
+def test_material_identitaet_ist_die_datei():
+    """Wie im veröffentlichten Bestand: gleiche Namen in mehreren Stunden, ein Lösungs-PDF für zwei Blätter."""
+    stunde = lambda datum, material: {"id": f"s-{datum}", "datum": datum, "material": material}  # noqa: E731
+    manifest = {"schema": 1, "stunden": [
+        stunde("2026-01-01", [{"name": "slide.qmd", "titel": "Slides A", "pdf": "a/slide.pdf"},
+                              {"name": "ab_l", "titel": "Lösungen", "zu": "ab_1", "pdf": "x/ab_loesungen.pdf"}]),
+        stunde("2026-01-02", [{"name": "slide.qmd", "titel": "Slides B", "pdf": "b/slide.pdf"},
+                              {"name": "ab_l", "titel": "Lösungen", "zu": "ab_2", "pdf": "x/ab_loesungen.pdf"}]),
+    ]}
+    katalog, projektion = roundtrip(manifest)
+    assert projektion == manifest
+    assert len(katalog.items) == 3
+    assert katalog.conflicts() == []
+    assert {katalog.items[e.material_id].title for c in katalog.collections for e in c.entries} == {
+        "Slides A", "Slides B", "Lösungen"}
+
+
+def test_ungueltiger_hash_bleibt_quellangabe():
+    manifest = {"schema": 1, "stunden": [{"id": "s", "material": [{"name": "a", "pdf": "a.pdf", "sha256": "kurz"}]}]}
+    katalog, projektion = roundtrip(manifest)
+    item = next(iter(katalog.items.values()))
+    assert item.sha256 is None and item.meta["sha256"] == "kurz" and projektion == manifest
+
+
+def _schreiben(root, scope, daten):
+    (root / scope).mkdir(exist_ok=True)
+    datei = root / scope / "manifest.json"
+    datei.write_text(json.dumps(daten) if not isinstance(daten, str) else daten, encoding="utf-8")
+    return datei
+
+
+def test_manifest_v1_liefert_eigene_kopien(tmp_path):
+    from classroom_core.stats import load_manifest
+    _schreiben(tmp_path, "klasse-05", MANIFEST)
+    eins = load_manifest(tmp_path, "klasse-05")
+    assert eins == MANIFEST
+    eins["stunden"][0]["material"][0]["diagnose"].clear()
+    eins["stunden"].clear()
+    assert load_manifest(tmp_path, "klasse-05") == MANIFEST
+    assert webroot_reader(tmp_path) is webroot_reader(str(tmp_path) + "/")
+
+
+@pytest.mark.parametrize("inhalt, katalog_da", [
+    (MANIFEST, True),
+    ({"schema": 1, "stunden": [{"id": "a"}, {"id": "a"}]}, False),          # doppelte Kennung
+    ({"schema": 1, "klasse": "klasse-06", "stunden": []}, False),           # fremde Klasse
+    ({"schema": 1, "stunden": [{"id": "mit leerzeichen"}]}, False),         # nicht darstellbare Kennung
+])
+def test_load_manifest_unveraendert_auch_ohne_katalog(tmp_path, caplog, inhalt, katalog_da):
+    """Golden Master: load_manifest liefert genau den Dateiinhalt wie vor der Umstellung."""
+    from classroom_core.stats import load_manifest
+    _schreiben(tmp_path, "klasse-05", inhalt)
+    assert load_manifest(tmp_path, "klasse-05") == inhalt
+    assert (WebrootCatalogReader(tmp_path).catalog("klasse-05") is not None) == katalog_da
+    assert katalog_da or "klasse-05" in caplog.text
+
+
+@pytest.mark.parametrize("inhalt", ['{"schema": 2, "stunden": []}', "[]", "kein json", '{"stunden": []}'])
+def test_load_manifest_lehnt_fremde_dateien_ab(tmp_path, inhalt):
+    from classroom_core.stats import load_manifest
+    _schreiben(tmp_path, "klasse-05", inhalt)
+    assert load_manifest(tmp_path, "klasse-05") is None
+    assert WebrootCatalogReader(tmp_path).catalog("klasse-05") is None
+
+
+def test_abweichende_projektion_faellt_auf_datei_zurueck(tmp_path, caplog, monkeypatch):
+    import classroom_core.catalog.reader as reader
+    monkeypatch.setattr(reader, "to_manifest_v1", lambda katalog: {"schema": 1, "stunden": []})
+    _schreiben(tmp_path, "klasse-05", MANIFEST)
+    leser = WebrootCatalogReader(tmp_path)
+    assert leser.catalog("klasse-05") is None
+    assert leser.manifest_v1("klasse-05") == MANIFEST
+    assert "weicht" in caplog.text

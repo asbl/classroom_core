@@ -47,8 +47,13 @@ Kommunikation läuft über HTTPS von Server zu Server.
   }
   ```
 
-- `GET <api_base>/overview` — optional; dokumentierte Feldliste je Karte, **ohne TANs,
-  Namen oder Antworten** (Datenminimierung).
+- `GET <api_base>/overview` liefert bei der Capability `overview` die Karten in
+  Druckreihenfolge. Die Antwort enthält `protocol` und die Liste `cards`.
+  Pro Karte verwendet Classroom nur `nummer` (ab 1), `gruppe` (A oder B), `stand` (noch nicht
+  gestartet, Station 1 bis 5, Endkampf mit Rundenzähler oder fertig), `hp`,
+  `hp_max` und `fertig`. Ohne Nummer zählt die Position in der Liste.
+  Zusätzliche Felder werden verworfen. Startcodes, TANs, Namen und
+  Antworten dürfen nicht übertragen werden.
 
 - `POST <api_base>/launch` — **Launch-Capability** (z. B. Live-Spiele). Body:
   `{"user": "<classroom-benutzername>", "optionen": {…}}` (`optionen` optional,
@@ -83,6 +88,11 @@ Das Token liegt auf Plugin-Seite in einer Umgebungsvariable (beim Dungeonmaster:
   (`LTI_STATE_KEY` bzw. `CODE_PEPPER`) in der DB abgelegt und nie in HTML ausgegeben.
 - **Lehrkräfte:** sehen installierte Plugins mit **Live-Status** (serverseitiger Abruf
   mit dem gespeicherten Token) und den Öffnen-Link zum Beitritt der Schüler:innen.
+  Bei Plugins mit `overview` öffnet **Kartenübersicht** die Seite
+  `/classroom/plugins/{id}/overview`. Die Nummerierung beginnt bei 1 und folgt
+  der Druckreihenfolge. Jeder Aufruf über **Aktualisieren** lädt den aktuellen
+  Stand neu. Classroom speichert die Kartenstände weder in der Datenbank noch
+  im Browsercache.
   Installation und Entfernung bleiben Admins vorbehalten (403 für andere Rollen).
 - **Verzeichnis (optional):** `OM_PLUGIN_DIRECTORY_URL` zeigt auf eine JSON-Datei der
   Form `{"plugins": [{"name": ..., "description": ..., "manifest_url": ...}]}`; ihre

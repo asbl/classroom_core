@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import urlsplit
 
+from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, ConfigDict, Field
 
 from .codes import open_code, seal_code
@@ -88,6 +89,23 @@ class Status(Payload):
     name: str = Field(min_length=1, max_length=120)
     version: str = Field(min_length=1, max_length=40)
     cards: KartenZaehlung | None = None
+
+
+class Kartenstand(Payload):
+    """Nur die für die Lehrkraft sichtbaren Felder aus der Kartenübersicht."""
+
+    model_config = ConfigDict(extra="ignore")
+    nummer: int | None = Field(default=None, ge=1)
+    gruppe: Literal["A", "B"]
+    stand: str = Field(pattern=r"^(noch nicht gestartet|Station [1-5]|Endkampf · [0-4]/4|fertig)$")
+    hp: int = Field(ge=0)
+    hp_max: int = Field(gt=0)
+    fertig: bool
+
+
+class Kartenuebersicht(Payload):
+    protocol: Literal["classroom.plugin/1"]
+    cards: list[Kartenstand]
 
 
 class Launch(Payload):
@@ -254,6 +272,20 @@ def status_laden(api_base: str, token: str, *, allow_private: bool = False, tran
         raise PluginFehler("Status entspricht nicht dem Protokoll " + PROTOCOL) from None
 
 
+def uebersicht_laden(api_base: str, token: str, *, allow_private: bool = False,
+                      transport=None, resolver=None) -> Kartenuebersicht:
+    roh = hole_json(api_base.rstrip("/") + "/overview", token=token,
+                    allow_private=allow_private, transport=transport, resolver=resolver)
+    try:
+        daten = Kartenuebersicht.model_validate(roh)
+    except ValueError:
+        raise PluginFehler("Ungültige Kartenübersicht.") from None
+    if any(k.hp > k.hp_max or k.fertig != (k.stand == "fertig")
+           or k.nummer not in (None, nr) for nr, k in enumerate(daten.cards, 1)):
+        raise PluginFehler("Widersprüchlicher Kartenstand.")
+    return daten
+
+
 def launch_anfordern(api_base: str, token: str, user: str, *, optionen: dict | None = None,
                      allow_private: bool = False, transport=None, resolver=None) -> Launch:
     """Fordert einen Lehrer-Launch an (POST <api_base>/launch) und validiert die Antwort.
@@ -340,4 +372,7 @@ def token_fuer(db, settings, plugin_id: str) -> str:
                      (plugin_id,)).fetchone()
     if not row:
         raise PluginFehler("Plugin nicht installiert.")
-    return open_code(row[0], settings.seal_key)
+    try:
+        return open_code(row[0], settings.seal_key)
+    except InvalidToken:
+        raise PluginFehler("Plugin-Zugangsdaten nicht lesbar.") from None

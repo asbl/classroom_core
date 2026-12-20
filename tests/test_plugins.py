@@ -4,11 +4,12 @@ HTTP-Client (mit injiziertem Transport, kein Netz) und DB-Speicher."""
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
 
-from classroom_core import db
+from classroom_core import db, instances
 from classroom_core.config import Settings
 from classroom_core.plugins import (
     Launch,
@@ -26,6 +27,7 @@ from classroom_core.plugins import (
     pruefe_url,
     status_laden,
     token_fuer,
+    uebersicht_laden,
 )
 
 
@@ -174,6 +176,32 @@ def test_manifest_und_status_laden():
                      transport=_transport({(GET, s_url): (200, {"ok": True})}))  # protocol fehlt
 
 
+def test_kartenuebersicht_filtert_und_validiert():
+    karte = dict(gruppe="B", stand="Endkampf · 2/4", fertig=False, hp=8, hp_max=20,
+                 code="ABC", tan="privat", name="privat", antwort="privat", schaden=4)
+
+    def transport(method, url, headers, body, timeout, max_bytes):
+        assert method == "GET" and url == "https://example.org/api/overview"
+        assert headers["Authorization"] == "Bearer test"
+        return 200, json.dumps({"protocol": "classroom.plugin/1", "cards": [karte]}).encode()
+
+    def laden():
+        return uebersicht_laden("https://example.org/api/", "test", transport=transport,
+                                resolver=OEFFENTLICH)
+
+    assert laden().cards[0].model_dump() == dict(
+        nummer=None, gruppe="B", stand="Endkampf · 2/4", fertig=False, hp=8, hp_max=20)
+    karte["nummer"] = 1
+    assert laden().cards[0].nummer == 1
+    for feld, wert in (("stand", "Geheimtext"), ("gruppe", "C"), ("hp", 21),
+                       ("hp", "8"), ("fertig", True), ("nummer", 2)):
+        alt = karte[feld]
+        karte[feld] = wert
+        with pytest.raises(PluginFehler):
+            laden()
+        karte[feld] = alt
+
+
 def test_launch_anfordern():
     api = "https://plugin.example.org/plugin/api/v1"
     l_url = api + "/launch"
@@ -215,6 +243,33 @@ def umgebung(tmp_path, monkeypatch):
     monkeypatch.setenv("TEACHER_PASSWORD_HASH", "test-hash")
     monkeypatch.setenv("PUBLISH_KEY", "test-key")
     return Settings.from_env()
+
+
+@pytest.mark.parametrize("wechsel", [False, True])
+def test_split_plugin_token(umgebung, tmp_path, wechsel):
+    alt = replace(umgebung, product="legacy", lti_state_key=b"alt")
+    neu = replace(umgebung, lti_state_key=b"neu" if wechsel else b"alt")
+    with closing(db.connect(alt.database)) as con:
+        installieren(con, alt, Manifest.model_validate(_manifest()),
+                     "https://plugin.example.org/manifest", "test-token", None)
+        vorher = con.execute("SELECT token_enc FROM classroom_plugins").fetchone()[0]
+    ziel = tmp_path / "export"
+    instances.provision(alt, ziel, split=True, classroom_key=neu.seal_key if wechsel else None)
+    for produkt in instances.PRODUCTS:
+        with closing(instances.readonly(ziel / produkt / f"{produkt}.sqlite3")) as con:
+            if produkt == "classroom":
+                assert token_fuer(con, neu, "dungeonmaster") == "test-token"
+                nachher = con.execute("SELECT token_enc FROM classroom_plugins").fetchone()[0]
+                assert (nachher != vorher) == wechsel
+                assert "test-token" not in nachher
+            else:
+                assert not laden(con)
+    with closing(instances.readonly(alt.database)) as con:
+        assert token_fuer(con, alt, "dungeonmaster") == "test-token"
+    falsch = tmp_path / "falsch"
+    with pytest.raises(RuntimeError, match="Plugin"):
+        instances.provision(replace(alt, lti_state_key=b"falsch"), falsch, split=True)
+    assert not list(falsch.iterdir())
 
 
 def test_db_migration_und_speicher(umgebung, tmp_path):

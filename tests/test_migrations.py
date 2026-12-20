@@ -74,6 +74,42 @@ def test_migration_3_ersetzt_globalen_event_index(tmp_path):
         assert 'code_id, event_id' in sql
 
 
+def test_plugin_upgrade_auf_kopie_mit_bestandsdaten(tmp_path, monkeypatch):
+    """Von v5 über eine belegte v6 zur neuen Fremdschlüsselregel."""
+    path = tmp_path / "kopie.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:5])
+        with closing(db.connect(tmp_path / "bestand.db")) as bestand:
+            bestand.execute("""INSERT INTO classroom_lehrer
+                (id, username, passwort_hash, created, rolle)
+                VALUES (42, 'admin', 'test', '2026', 'admin')""")
+            bestand.commit()
+            with closing(sqlite3.connect(path)) as kopie:
+                bestand.backup(kopie)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:6])
+        with closing(db.connect(path)) as alt:
+            alt.execute("""INSERT INTO classroom_plugins VALUES
+                (17, 'demo', 'Demo', '1', 'https://example.org/manifest',
+                 'https://example.org/api', 'https://example.org/',
+                 '["status"]', 'verschluesselt', 42, '2026')""")
+            alt.commit()
+            vorher = alt.execute("SELECT * FROM classroom_plugins").fetchall()
+
+    with closing(db.connect(path)) as neu:
+        assert neu.execute("SELECT * FROM classroom_plugins").fetchall() == vorher
+        neu.execute("DELETE FROM classroom_lehrer WHERE id=42")
+        neu.commit()
+    with closing(db.connect(path)) as neu:
+        assert neu.execute("SELECT id, lehrer_id FROM classroom_plugins").fetchall() == [(17, None)]
+        assert not neu.execute("PRAGMA foreign_key_check").fetchall()
+        assert neu.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    with closing(sqlite3.connect(tmp_path / "bestand.db")) as bestand:
+        assert bestand.execute("PRAGMA user_version").fetchone() == (5,)
+        assert bestand.execute("SELECT id FROM classroom_lehrer").fetchall() == [(42,)]
+
+
 def test_future_version_rejected(tmp_path):
     path = tmp_path / 'future.db'
     with closing(sqlite3.connect(path)) as database:

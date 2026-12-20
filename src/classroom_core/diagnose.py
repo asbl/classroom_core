@@ -22,7 +22,7 @@ import sqlite3
 from collections import Counter
 
 from .klasse import nr_stufe
-from .manifest import stunden_aliasse, stunden_id
+from .catalog.schema_v1 import stunden_aliasse, stunden_id
 from .stats import manifest_index
 
 WERTE = ("ok", "ueben")

@@ -28,7 +28,7 @@ from .codes import is_valid_format, verify_code
 from .diagnose import gueltiges_event as diagnose_gueltig
 from .feedback import gueltiges_event as feedback_gueltig
 from .config import Settings
-from .manifest import app_stunde, einsatz_teile, stunden_aliasse, stunden_id
+from .catalog.schema_v1 import app_stunde, einsatz_teile, stunden_aliasse, stunden_id
 from .stats import load_manifest
 
 ALLOWED_TYPES = {"task", "round", "session", "open", "diagnose", "feedback"}   # diagnose: Selbstdiagnose (app/diagnose.py), feedback: Material-Feedback (app/feedback.py)

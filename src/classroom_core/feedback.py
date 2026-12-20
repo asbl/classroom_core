@@ -21,7 +21,7 @@ import json
 import re
 import sqlite3
 
-from .manifest import stunden_aliasse, stunden_id
+from .catalog.schema_v1 import stunden_aliasse, stunden_id
 
 WERTE = ("hilfreich", "nicht-hilfreich")
 MAX_TEXT = 280          # Freitext je Meldung (Zeichen)

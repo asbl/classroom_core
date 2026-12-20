@@ -10,7 +10,7 @@ from .stats import SCHULZEIT
 
 def material_export(db, webroot, klasse=None):
     from . import feedback
-    from .manifest import stunden_id
+    from .catalog.schema_v1 import stunden_id
     from .stats import err_codes, load_manifest, lokalzeit, manifest_index, num
 
     gruppen = {}

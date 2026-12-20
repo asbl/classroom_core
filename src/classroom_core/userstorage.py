@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 from .codes import is_valid_format, verify_code
 from .config import Settings
 from .diagnose import bogen_key, bogen_werte, finde_bogen, gueltige_werte
-from .manifest import einsatz_teile
+from .catalog.schema_v1 import einsatz_teile
 from .stats import load_manifest
 
 KEY_RE = re.compile(r"^[a-z0-9_-]{1,64}$")

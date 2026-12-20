@@ -98,9 +98,15 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
    Strukturumbau nach Audit (20.12.2026): Inhalt/Version getrennt, Einsatzkennungen mit
    Altschlüsseln, ein Abschnittskonzept, tiefe Unveränderlichkeit, Altformat gekapselt,
    Pfadnormalisierung, Sichtbarkeit, Prüfung überschneidender Angaben. Golden Master
-   weiterhin bytegleich. Noch nicht umgesetzt: Schema-1-Wissen liegt weiter in
-   `publish._manifest` (online-material), `manifest.py`, `catalog/manifest_v1.py` und
-   `player/catalog.py`; die Konsumenten arbeiten noch mit Schema-1-Dicts, nicht mit dem Modell.
+   weiterhin bytegleich.
+   Schema-1-Wissen zusammengeführt (20.12.2026): `catalog/schema_v1.py` enthält Prüfung
+   (`pruefe_manifest_v1`, bisher `publish._manifest` in online-material), Stundenkennungen
+   und Einsatzschlüssel (bisher `manifest.py`, jetzt Weiterleitung), Webroot-Layout und
+   Material-IDs (bisher doppelt in `player/catalog.py` und `manifest_v1.py`), `due`-Semantik
+   (bisher `stats.py`) und App-Versionen. Ein Test wacht darüber, dass `manifest.json` nur der
+   Katalogleser öffnet und Layout-Muster nur in `schema_v1.py` stehen. Noch offen: Die
+   Konsumenten arbeiten weiter mit Schema-1-Dicts statt mit dem Modell; die Paketprüfung
+   `publish.qualitaet` (PDF-Seiten, App-Marker) bleibt bis zum Release-Endpunkt in online-material.
 3. Kursraum-Import in den Katalog (Collection-Typ `course`).
 4. Release-Endpunkt in Classroom, Pilotklasse und Pilotkurs.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).
@@ -108,7 +114,8 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
 
 ## Konsequenzen
 
-- Neue Lesezugriffe auf `manifest.json` außerhalb von `catalog/` sind zu vermeiden.
+- `manifest.json` liest nur `catalog/reader.py`; Schema-1-Format und Webroot-Layout stehen nur in
+  `catalog/schema_v1.py` (durch `tests/test_schema_v1.py` geprüft).
 - Jede Änderung an der Schema-1-Abbildung muss den Verlustfrei-Test bestehen.
 - Alte IDs, Stundenkennungen, Codes und Inhaltsversionen bleiben auflösbar, solange
   Aufträge, Events oder Statistiken darauf verweisen.

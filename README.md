@@ -64,7 +64,10 @@ Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests
 
 Classroom ist die einzige schreibende Instanz für Inhalte; Material und Kurse werden
 Ansichten darauf ([ADR 0001](docs/adr/0001-classroom-als-inhaltsautoritaet.md)).
-[catalog/](src/classroom_core/catalog/) beschreibt Inhalte formatunabhängig:
+[catalog/](src/classroom_core/catalog/) beschreibt Inhalte formatunabhängig. Alles Wissen über das
+Klassenmanifest Schema 1 (Prüfung beim Veröffentlichen, Stundenkennungen, Einsatzschlüssel,
+Webroot-Layout, `due`-Semantik) steht nur in [catalog/schema_v1.py](src/classroom_core/catalog/schema_v1.py);
+`classroom_core.manifest` leitet für bestehende Importe dorthin weiter.
 
 - `ContentItem`: stabile Material-ID (`lernapp:<datei>`, `doc:<klasse>:h-<Hash des normalisierten
   PDF-Pfads>`, `foerder:<klasse>:<id>`, `extern:h-…`), Fachangaben, Rolle, Sichtbarkeit, Aliasse

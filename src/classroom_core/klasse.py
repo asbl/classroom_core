@@ -28,7 +28,7 @@ import sqlite3
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
-from .manifest import einsatz_teile, mit_app_stunde, stunden_id
+from .catalog.schema_v1 import einsatz_teile, mit_app_stunde, stunden_id
 from .stats import SCHULZEIT, err_codes, load_manifest, manifest_index, parse_due
 
 KLASSE_RE = re.compile(r"^klasse-\d{2}$")

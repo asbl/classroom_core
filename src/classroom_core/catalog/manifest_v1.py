@@ -34,10 +34,10 @@ import hashlib
 import json
 import re
 from typing import Any
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
-from ..manifest import einsatz_key, stunden_id
 from .model import Catalog, Collection, ContentItem, ContentVersion, Placement, PlacementRef, Section, thaw
+from .schema_v1 import einsatz_key, lernapp_id, lernapp_pfad, stunden_id, webroot_pfad
 
 SLOTS = ("material", "uebungen", "foerder")
 _CATEGORY = {"material": "material", "uebungen": "exercise", "foerder": "support"}
@@ -56,14 +56,11 @@ _UEBUNG_INHALT = frozenset({"app", "app_thema", "subject", "topic_id", "subtopic
 _MATERIAL_EINSATZ = frozenset({"name", "zu"})
 _STUNDE = {"titel": "title", "datum": "date", "due": "due", "lerngruppe": "group", "thema": "topic",
            "einheit": "unit", "einheit_titel": "unit_title"}
-# Verweise auf diese Hosts sind Dateien des eigenen Webroots (wie publish._referenz).
-_EIGENE_HOSTS = frozenset({"material.it-teaching.de"})
 
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,96}")
 _ALIAS_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}")
 _VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _SHA256_RE = re.compile(r"[a-f0-9]{64}")
-_APP_RE = re.compile(r"(/klasse-(?:\d{2}|katalog))?/apps/([a-z0-9_]+)\.html")
 
 
 def _text(value: Any) -> bool:
@@ -79,17 +76,13 @@ def _schluessel(raw: Any) -> str:
 
 
 def datei_pfad(href: str, scope: str) -> str:
-    """Verweis auf eine Datei, normalisiert auf den Pfad relativ zum Webroot. Fremde URLs bleiben."""
+    """Verweis auf eine Datei, normalisiert auf den Pfad relativ zum Webroot (schema_v1.webroot_pfad).
+    Fremde URLs bleiben ohne Fragment erhalten, ungültige Verweise unverändert."""
     try:
-        teile = urlsplit(href)
+        pfad = webroot_pfad(href, scope)
     except ValueError:
         return href
-    if teile.scheme in ("http", "https") and teile.hostname in _EIGENE_HOSTS:
-        teile = teile._replace(scheme="", netloc="")
-    if teile.scheme or teile.netloc:
-        return urlunsplit(teile._replace(fragment=""))
-    pfad = unquote(teile.path)
-    return pfad[1:] if pfad.startswith("/") else f"{scope}/{pfad}"
+    return urlunsplit(urlsplit(href)._replace(fragment="")) if pfad is None else pfad
 
 
 def _identitaet(slot: str, entry: dict, scope: str) -> tuple[str, str | None, str | None]:
@@ -108,10 +101,9 @@ def _identitaet(slot: str, entry: dict, scope: str) -> tuple[str, str | None, st
         teile = urlsplit(url)
     except ValueError:
         return f"extern:h-{_hash(url)}", None, None
-    treffer = None if (teile.scheme or teile.netloc) else _APP_RE.fullmatch(teile.path)
-    if treffer:
-        pfad = teile.path if treffer.group(1) else f"/{scope}{teile.path}"
-        return f"lernapp:{treffer.group(2)}", "lernapp", pfad
+    app = None if (teile.scheme or teile.netloc) else lernapp_pfad(teile.path, scope)
+    if app:
+        return lernapp_id(app[0]), "lernapp", app[1]
     return f"extern:h-{_hash(urlunsplit(teile._replace(query='', fragment='')))}", None, None
 
 

@@ -14,13 +14,17 @@ from __future__ import annotations
 import json
 import math
 from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from .catalog.reader import webroot_reader
-from .manifest import app_stunde, einsatz_key, einsatz_teile, stunden_aliasse, stunden_id
-
-# Zeitangaben ohne Zone (Manifest-`due`, Anzeige im Dashboard) meinen Schulzeit.
-SCHULZEIT = ZoneInfo("Europe/Berlin")
+from .catalog.schema_v1 import (  # noqa: F401  SCHULZEIT/parse_due: bestehende Importe aus stats
+    SCHULZEIT,
+    app_stunde,
+    einsatz_key,
+    einsatz_teile,
+    parse_due,
+    stunden_aliasse,
+    stunden_id,
+)
 MAX_MS = 6 * 3600 * 1000   # eine Aufgabe zaehlt hoechstens 6 h — schuetzt die Summen vor Ausreissern
 
 
@@ -84,21 +88,6 @@ def done_einsaetze(done: dict, mindex: dict) -> dict:
         if aktuell not in aus or key == aktuell:
             aus[aktuell] = wert
     return aus
-
-
-def parse_due(due: str | None) -> int | None:
-    if not due:
-        return None
-    try:
-        moment = datetime.fromisoformat(due)
-    except (TypeError, ValueError):
-        return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=SCHULZEIT)   # „23:59“ im Manifest ist deutsche Zeit
-    try:
-        return int(moment.timestamp())
-    except (OverflowError, OSError, ValueError):
-        return None
 
 
 ERR_RE = __import__("re").compile(r"[A-Z][A-Z0-9_]{0,39}")

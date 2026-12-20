@@ -64,6 +64,7 @@ def test_lern_app(tmp_path, monkeypatch, env, product):
     instances.provision(settings, tmp_path / "initial", split=False)
     monkeypatch.setenv("OM_DATA_DIR", str(tmp_path / "initial" / settings.product))
     settings = Settings.from_env()
+    assert settings.release_root == settings.data_dir / "releases"
 
     app = FastAPI(lifespan=learning_lifespan)
     app.state.settings = settings

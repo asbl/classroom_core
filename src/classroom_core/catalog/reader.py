@@ -1,10 +1,10 @@
 """Lesender Katalogzugriff — der einzige Weg zu veröffentlichten Inhalten (ADR 0001).
 
 Konsumenten (Auswertung, Förderung, Player, Views) lesen Inhalte über einen CatalogReader,
-nicht über Manifestdateien. Heute gibt es den Webroot-Leser für den Altbestand; ein Leser
-gegen den Classroom-Releasebestand folgt mit dem Release-Endpunkt und erfüllt dieselbe
-Schnittstelle. Bestehender Code, der noch mit Schema-1-Dicts arbeitet, erhält sie über
-`manifest_v1()` — erzeugt aus dem Katalog, nicht aus der Datei.
+nicht über Manifestdateien. Der Webroot-Leser erschließt den Altbestand, `ReleaseCatalogReader`
+in `release.py` den Classroom-Releasebestand über dieselbe Schnittstelle. Bestehender Code, der
+noch mit Schema-1-Dicts arbeitet, erhält sie über `manifest_v1()` — erzeugt aus dem Katalog,
+nicht aus der Datei.
 """
 
 from __future__ import annotations

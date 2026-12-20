@@ -4,6 +4,7 @@
 - manifest_v1:    verlustfreie Abbildung Klassenmanifest Schema 1 <-> Katalog
 - course_preview: Import des pfadbereinigten Kursraum-Exports
 - reader:         CatalogReader-Schnittstelle und Webroot-Leser für den Altbestand
+- release:        unveränderliche Releases, Aktivierung/Rollback und Release-Leser
 """
 
 from .course_preview import COURSE_PREVIEW_PRODUCER, COURSE_PREVIEW_SCHEMA, from_course_preview
@@ -30,6 +31,19 @@ from .model import (
     thaw,
 )
 from .reader import CatalogReader, WebrootCatalogReader, webroot_reader
+from .release import (
+    RELEASE_SCHEMA,
+    ReleaseCatalogReader,
+    ReleaseConflictError,
+    ReleaseError,
+    ReleaseNotFoundError,
+    ReleasePreconditionError,
+    ReleaseStateError,
+    ReleaseStore,
+    ReleaseTooLargeError,
+    ReleaseValidationError,
+    release_reader,
+)
 
 __all__ = [
     "CATALOG_SCHEMA",
@@ -43,6 +57,16 @@ __all__ = [
     "FileRef",
     "Placement",
     "PlacementRef",
+    "RELEASE_SCHEMA",
+    "ReleaseCatalogReader",
+    "ReleaseConflictError",
+    "ReleaseError",
+    "ReleaseNotFoundError",
+    "ReleasePreconditionError",
+    "ReleaseStateError",
+    "ReleaseStore",
+    "ReleaseTooLargeError",
+    "ReleaseValidationError",
     "Section",
     "WebrootCatalogReader",
     "conflicts_v1",
@@ -55,5 +79,6 @@ __all__ = [
     "thaw",
     "to_manifest_v1",
     "version_fields_v1",
+    "release_reader",
     "webroot_reader",
 ]

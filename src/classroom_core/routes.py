@@ -3,6 +3,20 @@ from fastapi import FastAPI, Request
 
 def register_learning_routes(app: FastAPI) -> None:
     """Use the host application's app.state.settings and app.state.db."""
+    settings = getattr(app.state, "settings", None)
+    product = getattr(settings, "product", None) or getattr(app.state, "product", None)
+    if product == "classroom":
+        from . import release as release_api
+
+        @app.put("/api/releases/{scope}")
+        @app.post("/api/releases/{scope}")
+        async def release_publish(request: Request, scope: str):
+            return await release_api.publish(request, app.state.settings, scope)
+
+        @app.post("/api/releases/{scope}/rollback")
+        async def release_rollback(request: Request, scope: str):
+            return await release_api.rollback(request, app.state.settings, scope)
+
     @app.post("/api/events")
     async def events(request: Request):
         from .events import post_events

@@ -121,16 +121,28 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
    (bisher `stats.py`) und App-Versionen. Ein Test wacht darüber, dass `manifest.json` nur der
    Katalogleser öffnet und Layout-Muster nur in `schema_v1.py` stehen. Noch offen: Die
    Konsumenten arbeiten weiter mit Schema-1-Dicts statt mit dem Modell; die Paketprüfung
-   `publish.qualitaet` (PDF-Seiten, App-Marker) bleibt bis zum Release-Endpunkt in online-material.
+   `publish.qualitaet` (PDF-Seiten, App-Marker) bleibt vorerst in online-material und soll als
+   Erzeugerprüfung vor den Release-Endpunkt ziehen.
 3. Kursraum-Import in den Katalog (Collection-Typ `course`). Umgesetzt als
    `h5p_courses.catalog_export.export_course_preview()` und
    `classroom_core.catalog.from_course_preview()`: Der vorhandene `preview_course()`-Plan
    wird als `h5p-courses.preview/1` ohne absolute Pfade exportiert und strikt auf das
    Katalogmodell abgebildet. Tests decken H5P- und externe Aktivitäten, Kapitelflags,
    Paket-Hashes, Mehrfachverwendung externer Referenzen, JSON-Roundtrip und Fehlerfälle ab.
-   Noch offen: Release-Leser/-Endpunkt mit Byteprüfung gegen den Erzeuger-Hash,
-   historische Kursversionen und die Übernahme der Kursraum-Laufzeit sowie ihrer Lerndaten.
-4. Release-Endpunkt in Classroom, Pilotklasse und Pilotkurs.
+   Offen bleiben die Übernahme der Kursraum-Laufzeit und ihrer Lerndaten sowie die fachliche
+   Zuordnung alter Kurs-IDs.
+4. Release-Endpunkt in Classroom, Pilotklasse und Pilotkurs. Release-Speicher, Reader und
+   authentifizierte HTTP-Endpunkte sind umgesetzt: `catalog/release.py` prüft ZIP-Pfade,
+   Artefaktmenge, Bytegrößen und SHA-256 vor der atomaren Aktivierung; Release-Verzeichnisse
+   bleiben unveränderlich, Republish ist idempotent und Rollback wechselt nur `state.json`.
+   `ReleaseCatalogReader` erfüllt die Reader-Schnittstelle. Die HTTP-Routen gelten nur für
+   `OM_PRODUCT=classroom`, verlangen Bearer `PUBLISH_KEY` und `X-Release-Previous` und deployen
+   nichts. Tests decken kanonisches `release.json` und `course-preview.json`, Hash-/Größenfehler,
+   Zip-Slip, Symlinks, idempotenten Publish, zweiten Release, Rollback, Reader-Cache, Auth,
+   Preconditions und Limits ab. Ein temporärer Kreuz-Repository-Pilot von echtem
+   `export_course_preview()` über HTTP bis zum Reader bestätigt Katalogwerte und Paketbytes.
+   Noch offen: Backup/Wiederherstellung des Release-Bestands, Golden Master der echten
+   Kursansicht sowie Pilotklasse und kontrollierter Pilotkurs auf einer Testinstanz.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).
 6. View-Bindung der Domains, Rückbau der Altpfade.
 

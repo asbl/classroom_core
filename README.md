@@ -98,9 +98,27 @@ Der MDX-Parser bleibt dabei ausschließlich im Erzeuger. Eine Kurs-Collection er
 `Section`s; H5P-Aktivitäten werden als `h5p:<kurs>:<aktivität>` mit gepinnter Paket-SHA256 und
 einer `h5p`-Datei abgebildet. Externe Player behalten ihre `ref` als Material-ID und bleiben ohne
 erfundenen Hash als auflösbare Referenz bestehen. Absolute Serverpfade, fehlende Pakete/Kapitel,
-doppelte IDs und unbekannte Felder werden abgelehnt. Der Hash stammt aus dem Erzeugerplan; die
-Paketbytes dagegen muss der spätere Release-Endpunkt gegen ihn prüfen. Das ist noch kein
-Release-Endpunkt und migriert keine Lerngruppen, Lernstände oder die Kursraum-Laufzeit.
+doppelte IDs und unbekannte Felder werden abgelehnt. Der Import migriert keine Lerngruppen,
+Lernstände oder die Kursraum-Laufzeit.
+
+**Releases:** [catalog/release.py](src/classroom_core/catalog/release.py) nimmt ein ZIP mit
+genau einer Metadatei (`release.json` als `classroom.release/1` oder `course-preview.json` als
+`h5p-courses.preview/1`) und Artefakten unter `files/` entgegen. Vor der Aktivierung prüft es
+relative Pfade, ZIP-Einträge, Artefaktmenge, Bytegrößen und SHA-256. Die Release-ID ist der
+SHA-256 der kanonischen Metadaten. Unter `OM_DATA_DIR/releases/<scope>/` liegen unveränderliche
+Release-Verzeichnisse und eine atomar gewechselte `state.json`; ein Scope-Lock, idempotenter
+Republish und Rollback nur über diesen Status sind enthalten. `ReleaseCatalogReader` erfüllt
+dieselbe Leser-Schnittstelle wie der Webroot-Leser und prüft bei jedem neuen Status auch die
+Artefakt-Hashes. Kurse haben keine Schema-1-Projektion (`manifest_v1()` liefert `None`).
+
+Nur bei `OM_PRODUCT=classroom` registriert [release.py](src/classroom_core/release.py)
+`PUT|POST /api/releases/{scope}` mit Bearer `PUBLISH_KEY` und Pflicht-Header
+`X-Release-Previous` (`-` oder bisherige Release-ID) sowie
+`POST /api/releases/{scope}/rollback` mit optionalem `{"release_id": "…"}`. Der Upload ist auf
+256 MiB begrenzt; ZIP-, Metadaten- und Artefaktlimits werden zusätzlich beim Entpacken geprüft.
+Die Endpunkte deployen nichts und führen keinen Paketcode aus. Backup/Wiederherstellung des
+Release-Bestands sowie Pilotklasse und kontrollierter Pilotkurs auf einer Testinstanz bleiben
+eigene Schritte.
 
 ## Paketstruktur `classroom_core.player`
 

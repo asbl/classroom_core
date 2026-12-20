@@ -138,6 +138,10 @@ class Settings:
         return self.data_dir / (DB_NAME if self.product == 'legacy' else f'{self.product}.sqlite3')
 
     @property
+    def release_root(self) -> Path:
+        return self.data_dir / "releases"
+
+    @property
     def lti_configured(self) -> bool:
         return bool(self.lti_state_key and self.lti_tool_key_pem
                     and (self.lti_salt_current or self.lti_salts) and self.lti_platforms)

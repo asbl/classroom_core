@@ -8,6 +8,16 @@ from collections import defaultdict
 from urllib.parse import parse_qs, unquote_plus, urlencode, urlsplit, urlunsplit
 
 
+def app_manifest(text: str) -> dict:
+    for marker, key in (("var LA_DATA = ", "manifest"), ("globalThis.IA = { data: ", "app")):
+        if marker in text:
+            daten, _ = json.JSONDecoder().raw_decode(text.split(marker, 1)[1].lstrip())
+            if not isinstance(daten, dict) or not isinstance(daten.get(key), dict):
+                raise ValueError('Ungültiges App-Manifest.')
+            return daten[key]
+    return {}
+
+
 def stunden_id(stunde: dict) -> str:
     """Explizite Kennung übernehmen, ältere Pakete über ihre bestehende Stundenidentität abbilden."""
     if stunde.get("id"):

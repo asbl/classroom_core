@@ -7,7 +7,8 @@ Laden der Einstiegsseite (GET /api/whoami) mitgeliefert:
 1. Förderzuweisungen (Hotspot → Förderung): Die Lehrkraft hängt zu einem Fehlertyp eine Übung
    oder ein Arbeitsblatt aus dem Manifest an eine Stunde. Ziel „betroffene“: nur Codes, bei
    denen dieser Fehlertyp vorkam (Einzelcodes); Klassencodes sehen sie immer, weil der Server
-   die Kinder dort nicht auseinanderhalten kann.
+   die Kinder dort nicht auseinanderhalten kann. Ziel „cockpit“: nur die bei der Bestätigung
+   gespeicherten Einzelcodes, unabhängig von späteren Fehlermeldungen.
 2. Lösungsfreigabe: je Klasse ein Standard, je Lösungsblatt überschreibbar —
    'sofort' | 'ab_due' (nach dem Abgabetermin der Stunde) | 'gesperrt' (bis zur Freigabe).
    Der Server entscheidet mit seiner Uhr (nicht der des Geräts). Das ist eine Sperre in der
@@ -141,7 +142,7 @@ def vorschlaege(auswahl: dict, je_set: dict[str, int]) -> list[str]:
 # ---------------------------------------------------------------- Förderzuweisungen
 
 def foerder_anlegen(db: sqlite3.Connection, klasse: str, stunde: str, item: dict, titel: str,
-                    typ: str, ziel: str) -> int:
+                    typ: str, ziel: str, *, empfaenger=None) -> int:
     if not KLASSE_RE.match(klasse):
         raise ValueError("Unbekannte Klasse.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", stunde):
@@ -151,12 +152,19 @@ def foerder_anlegen(db: sqlite3.Connection, klasse: str, stunde: str, item: dict
     if ziel not in ZIELE:
         raise ValueError("Ungültiges Ziel.")
     titel = " ".join(str(titel or "").split())[:120] or item["titel"]
-    cur = db.execute(
-        "INSERT INTO foerder (klasse, stunde, titel, url, pdf, fehlertyp, ziel, created)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (klasse, stunde, titel, item.get("url") or None, item.get("pdf") or None, typ or None, ziel,
-         datetime.now(timezone.utc).isoformat(timespec="seconds")))
-    db.commit()
+    if empfaenger is not None:
+        if not empfaenger or ziel != "betroffene":
+            raise ValueError("Keine passende Cockpit-Zielgruppe.")
+        ziel = "cockpit"
+    with db:
+        cur = db.execute(
+            "INSERT INTO foerder (klasse, stunde, titel, url, pdf, fehlertyp, ziel, created)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (klasse, stunde, titel, item.get("url") or None, item.get("pdf") or None, typ or None, ziel,
+             datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        if empfaenger:
+            db.executemany("INSERT INTO foerder_empfaenger (foerder_id, code_id) VALUES (?, ?)",
+                           [(cur.lastrowid, code_id) for code_id in empfaenger])
     return cur.lastrowid
 
 
@@ -196,6 +204,11 @@ def foerder_fuer(db: sqlite3.Connection, klasse: str, code_id: int | None = None
     publiziert = {s["id"] for s in (manifest or {}).get("stunden", []) if s.get("id")}
     index = manifest_index(manifest) if publiziert else {}
     for f in foerder_liste(db, klasse):
+        if code_id is not None and f["ziel"] == "cockpit":
+            if kind != "einzeln" or not db.execute(
+                    "SELECT 1 FROM foerder_empfaenger WHERE foerder_id=? AND code_id=?",
+                    (f["id"], code_id)).fetchone():
+                continue
         if code_id is not None and kind != "klasse" and f["ziel"] == "betroffene" and f["fehlertyp"]:
             # Fehlertyp aus den Übungen, Selbstdiagnose-Nummer (SD_…: „Übe ich noch“ angekreuzt)
             # oder Material-Feedback (FB_…: neueste Meldung „nicht hilfreich“)

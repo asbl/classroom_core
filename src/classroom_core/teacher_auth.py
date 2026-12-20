@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import security, totp
 from .config import Settings
-from .teacher_layout import _page
+from .teacher_layout import _klassen_query, _page
 
 SESSION_COOKIE = "om_session"
 SESSION_HOURS = 8
@@ -248,7 +248,7 @@ EINRICHTEN = """
           <p class="hinweis">Ohne Kamera: Schlüssel von Hand eingeben —
           <span class="code geheim">{geheim}</span> (zeitbasiert, 6 Stellen, 30 Sekunden).</p></li>
         <li>Den Code, den die App jetzt anzeigt, hier eintragen.
-          <form method="post" action="/lehrkraft/2fa/einrichten">
+          <form method="post" action="/lehrkraft/2fa/einrichten{query}">
             <label><span>Code aus der App</span>
               <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{{6,7}}"
                      maxlength="7" required></label>
@@ -271,13 +271,14 @@ def einrichten_page(request: Request, app, fehler: str = "", status: int = 200):
     denied = _require(request, app)
     if denied:
         return denied
+    klasse = request.query_params.get("klasse")
     if totp.stored_secret(app.state.db):
-        return HTMLResponse(_page("Zwei-Faktor", AKTIV, "/lehrkraft/2fa/einrichten"))
+        return HTMLResponse(_page("Zwei-Faktor", AKTIV, "/lehrkraft/2fa/einrichten", klasse))
     session = request.cookies.get(SESSION_COOKIE) or ""
     geheim = _state(app, "enroll", dict).setdefault(session, totp.new_secret())
-    body = EINRICHTEN.format(fehler=_fehler(fehler), qr=totp.qr_svg(totp.uri(geheim)),
+    body = EINRICHTEN.format(query=_klassen_query(klasse), fehler=_fehler(fehler), qr=totp.qr_svg(totp.uri(geheim)),
                              geheim=html.escape(" ".join(geheim[i:i + 4] for i in range(0, len(geheim), 4))))
-    response = HTMLResponse(_page("Zwei-Faktor einrichten", body, "/lehrkraft/2fa/einrichten"), status_code=status)
+    response = HTMLResponse(_page("Zwei-Faktor einrichten", body, "/lehrkraft/2fa/einrichten", klasse), status_code=status)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -288,7 +289,7 @@ async def einrichten(request: Request, app):
     if denied:
         return denied
     if totp.stored_secret(app.state.db):
-        return RedirectResponse("/lehrkraft/2fa/einrichten", status_code=303)
+        return RedirectResponse("/lehrkraft/2fa/einrichten" + _klassen_query(request.query_params.get("klasse")), status_code=303)
     session = request.cookies.get(SESSION_COOKIE) or ""
     geheim = _state(app, "enroll", dict).get(session)
     form = await request.form()
@@ -297,7 +298,7 @@ async def einrichten(request: Request, app):
     totp.store_secret(app.state.db, geheim)
     _state(app, "enroll", dict).pop(session, None)
     LOG.warning("Zwei-Faktor-Anmeldung für den Lehrkraftbereich aktiviert")
-    return RedirectResponse("/lehrkraft/2fa/einrichten", status_code=303)
+    return RedirectResponse("/lehrkraft/2fa/einrichten" + _klassen_query(request.query_params.get("klasse")), status_code=303)
 
 
 def logout(request: Request, app) -> RedirectResponse:

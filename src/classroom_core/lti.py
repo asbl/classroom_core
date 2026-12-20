@@ -10,11 +10,14 @@ Passwort, entschieden 2026-12-04). Ohne LTI-Konfiguration antworten die Routen 5
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 import secrets
-from urllib.parse import urlencode
+import time
+from urllib.parse import urlencode, urlsplit
 
+import jwt
 from fastapi import FastAPI, Form, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -73,9 +76,11 @@ def register_lti(app: FastAPI, classroom=None) -> None:
         if deployment_id not in platform.deployment_ids:
             return _page("Start nicht möglich", "<p>Dieser Einsatz ist nicht freigegeben.</p>", status=400)
         # Nur die Einstiegsseiten der eigenen Domains erlauben (base_url + OM_EXTRA_BASE_URLS,
-        # z. B. classroom.example.org): andere Pfade (/apps/…) hätten im Moodle-Iframe die
-        # CSP frame-ancestors 'self' und wären dort blockiert (Audit 2026-12-04, B1).
-        erlaubte_ziele = {b + "/" for b in settings.base_urls} | set(settings.base_urls)
+        # z. B. classroom.it-teaching.de) sowie die Deep-Linking-Adresse: andere Pfade
+        # (/apps/…) hätten im Moodle-Iframe die CSP frame-ancestors 'self' und wären dort
+        # blockiert (Audit 2026-12-04, B1).
+        erlaubte_ziele = ({b + "/" for b in settings.base_urls} | set(settings.base_urls)
+                         | {b + "/lti/deeplink" for b in settings.base_urls})
         if target_link_uri not in erlaubte_ziele:
             return _page("Start nicht möglich", "<p>Zieladresse passt nicht zu diesem Werkzeug.</p>", status=400)
         nonce = secrets.token_urlsafe(24)
@@ -115,15 +120,33 @@ def register_lti(app: FastAPI, classroom=None) -> None:
             return _page("Start nicht möglich",
                          "<p>Dieser Start wurde bereits verwendet — bitte in Moodle neu starten.</p>",
                          status=401)
-        if (launch.custom or {}).get('classroom') and (classroom is None or settings.product not in ('legacy', 'classroom')):
+        custom_classroom = (launch.custom or {}).get('classroom') or (launch.custom or {}).get('classroom_pos')
+        if (custom_classroom or launch.message_type == lti_core.MESSAGE_DEEP_LINKING) and (
+                classroom is None or settings.product not in ('legacy', 'classroom')):
             return _page('Start nicht möglich', '<p>Kein Classroom-Zugang auf dieser Instanz.</p>', status=400)
+        lti_kontext = {"iss": launch.issuer, "deployment": launch.deployment_id,
+                       "context": launch.context_id, "memberships_url": launch.memberships_url}
+        if launch.message_type == lti_core.MESSAGE_DEEP_LINKING:
+            # Deep Linking: Inhaltsauswahl im Moodle-Aktivitätsformular (nur Lehrkräfte).
+            if launch.mode != TEACHER:
+                return _page("Inhaltsauswahl nicht möglich",
+                             "<p>Nur Lehrkräfte können Inhalte für eine Aktivität auswählen.</p>", status=403)
+            if not launch.deep_link_return_url:
+                return _page("Inhaltsauswahl nicht möglich",
+                             "<p>Die Plattform hat keine Rücksprungadresse gesendet.</p>", status=400)
+            dl = seal(key=settings.lti_state_key, nonce=sealed.nonce, issuer=sealed.issuer,
+                      target=launch.deep_link_return_url, hint=sealed.target, ttl_seconds=900,
+                      deployment=launch.deployment_id)
+            return classroom.deep_link_page(request, app, dl=dl, issuer=launch.issuer,
+                                  ziel=sealed.target or settings.base_url)
         if launch.mode == LEARNER:
             custom = launch.custom or {}
-            if custom.get("classroom"):
+            if classroom is not None and (custom.get("classroom") or custom.get("classroom_pos")):
                 # Classroom-Auftrag: Beitritt per LTI, Pseudonym = LTI-HMAC (nie sub/Name).
                 try:
                     token, _auftrag = classroom.lti_join(app.state.db, settings,
-                                                         pseudonym=launch.pseudonym, custom=custom)
+                                                         pseudonym=launch.pseudonym, custom=custom,
+                                                         lti_kontext=lti_kontext)
                 except classroom.ClassroomError as failure:
                     return _page("Start nicht möglich", f"<p>{html.escape(failure.code)}</p>",
                                  status=failure.status)
@@ -142,7 +165,8 @@ def register_lti(app: FastAPI, classroom=None) -> None:
             # Code im Fragment: sieht der Server nie, landet nicht in Logs.
             return RedirectResponse(f"{sealed.target.rstrip('/')}/#code={code}", status_code=302, headers=SECURITY_HEADERS)
         if launch.mode == TEACHER:
-            auftrag_id = classroom.lti_auftrag_id(app.state.db, settings, launch.custom or {}) if classroom else None
+            auftrag_id = (classroom.lti_auftrag_id(app.state.db, settings, launch.custom or {}, lti_kontext)
+                          if classroom else None)
             if auftrag_id:
                 # Classroom-Auftrag: direkt zur Fortschrittsansicht (Lehrkraft-Login wie gehabt).
                 return RedirectResponse(f"{sealed.target.rstrip('/')}/classroom/auftraege/{auftrag_id}",
@@ -151,6 +175,81 @@ def register_lti(app: FastAPI, classroom=None) -> None:
         return _page("Ohne Anmeldung gestartet",
                      f"<p>Moodle hat keine Kennung mitgeschickt. Bitte Code auf "
                      f"<a href='{html.escape(settings.base_url)}/'>{html.escape(settings.base_url)}/</a> eingeben.</p>")
+
+    # ---------------------------------------------------------- LTI Deep Linking
+
+    @app.get("/lti/deeplink")
+    async def lti_deeplink(request: Request) -> Response:
+        """Katalog-Auswahlseite mit gültigem DL-Ticket (Filter per GET, dl bleibt erhalten)."""
+        settings = _settings()
+        if not settings.lti_configured:
+            return _not_configured()
+        if classroom is None or settings.product not in ('legacy', 'classroom'):
+            return _page('Nicht möglich', '<p>Kein Classroom-Zugang auf dieser Instanz.</p>', status=400)
+        dl = str(request.query_params.get("dl") or "")
+        sealed = open_sealed(settings.lti_state_key, dl)
+        if sealed is None or not sealed.deployment or settings.platform(sealed.issuer) is None:
+            return _page("Auswahl nicht möglich",
+                         "<p>Die Auswahlsitzung ist abgelaufen — bitte in Moodle neu öffnen.</p>", status=400)
+        return classroom.deep_link_page(request, app, dl=dl, issuer=sealed.issuer,
+                              ziel=sealed.hint or settings.base_url)
+
+    @app.post("/lti/deeplink/return")
+    async def lti_deeplink_return(request: Request) -> Response:
+        """Signierte LtiDeepLinkingResponse an die deep_link_return_url von Moodle posten.
+        Die Positionen reisen als custom.classroom_pos im Content-Item; beim späteren
+        Launch wird daraus find-or-create der Classroom-Auftrag (lti_ref)."""
+        settings = _settings()
+        if not settings.lti_configured:
+            return _not_configured()
+        if classroom is None or settings.product not in ('legacy', 'classroom'):
+            return _page('Nicht möglich', '<p>Kein Classroom-Zugang auf dieser Instanz.</p>', status=400)
+        form = await request.form()
+        sealed = open_sealed(settings.lti_state_key, str(form.get("dl") or ""))
+        if sealed is None or not sealed.deployment:
+            return _page("Rückgabe nicht möglich",
+                         "<p>Die Auswahlsitzung ist abgelaufen — bitte in Moodle neu öffnen.</p>", status=400)
+        platform = settings.platform(sealed.issuer)
+        if platform is None:
+            return _page("Rückgabe nicht möglich", "<p>Unbekannte Plattform.</p>", status=400)
+        from .classroom_basis import ClassroomError, MAX_TITEL
+        positionen_aus_text = classroom.positionen_aus_text
+        titel = str(form.get("titel") or "").strip()[:MAX_TITEL]
+        pos_werte = [str(p) for p in form.getlist("pos")]
+        try:
+            if not titel:
+                raise ClassroomError(400, "Titel fehlt.")
+            positionen_aus_text(settings.webroot, "\n".join(pos_werte))   # nur validieren
+        except ClassroomError as failure:
+            return _page("Rückgabe nicht möglich", f"<p>{html.escape(failure.code)}</p>", status=failure.status)
+        ziel = (sealed.hint or settings.base_url).rstrip("/") + "/"
+        item = {"@type": "LtiLinkItem", "type": "ltiResourceLink", "title": titel, "url": ziel,
+                "custom": {"classroom_pos": json.dumps(pos_werte), "classroom_titel": titel}}
+        claims = {
+            "iss": platform.client_id, "aud": sealed.issuer, "nonce": sealed.nonce,
+            "iat": int(time.time()), "exp": int(time.time()) + 300,
+            lti_core.CLAIM_MESSAGE_TYPE: lti_core.MESSAGE_DEEP_LINKING_RESPONSE,
+            lti_core.CLAIM_VERSION: lti_core.LTI_VERSION,
+            lti_core.CLAIM_DEPLOYMENT_ID: sealed.deployment,
+            "content_items": [item],
+        }
+        key = lti_core.load_private_key(settings.lti_tool_key_pem)
+        token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": settings.lti_tool_kid})
+        ret = sealed.target
+        origin = f"{urlsplit(ret).scheme}://{urlsplit(ret).netloc}"
+        # Inline-Submit erlaubt (Seite lebt nur diese eine Weiterleitung; JWT serverseitig
+        # signiert, return_url aus dem geprüften Launch — keine fremden Eingaben im Script).
+        csp = f"default-src 'none'; script-src 'unsafe-inline'; form-action {origin}; base-uri 'none'"
+        headers = {**SECURITY_HEADERS, "Content-Security-Policy": csp}
+        page = ("<!doctype html><html lang='de'><head><meta charset='utf-8'>"
+                "<title>Zurück zu Moodle …</title></head><body>"
+                "<p>Die Auswahl wird an Moodle zurückgegeben …</p>"
+                f"<form method='post' action='{html.escape(ret, quote=True)}' id='dl-return'>"
+                f"<input type='hidden' name='JWT' value='{html.escape(token, quote=True)}'>"
+                "<noscript><p><button type='submit'>Weiter zu Moodle</button></p></noscript></form>"
+                "<script>document.getElementById('dl-return').submit();</script></body></html>")
+        LOG.info("deeplink response: iss=%s items=%d titel=%r", sealed.issuer, len(pos_werte), titel)
+        return HTMLResponse(page, headers=headers)
 
     @app.get("/.well-known/jwks.json")
     async def jwks() -> JSONResponse:

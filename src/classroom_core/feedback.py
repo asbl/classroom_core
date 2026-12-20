@@ -68,16 +68,17 @@ def hatte_nicht_hilfreich(db: sqlite3.Connection, code_id: int, typ: str, manife
             angaben.update(stunden_aliasse(s))
             if s.get("datum"):
                 angaben.add(str(s["datum"]))
+    art = db.execute('SELECT kind FROM codes WHERE id=?', (code_id,)).fetchone()
     neueste: dict[str, tuple[int, str]] = {}
     for ts, e_stunde, data_json in db.execute(
-            "SELECT ts, stunde, data FROM events WHERE code_id = ? AND type = 'feedback'", (code_id,)):
+            "SELECT ts, stunde, data FROM events WHERE code_id = ? AND type = 'feedback' ORDER BY ts,id", (code_id,)):
         try:
             d = json.loads(data_json)
         except ValueError:
             continue
         if not gueltiges_event(d) or d["material"] != material or (e_stunde or "") not in angaben:
             continue
-        key = d.get("geraet") or ""
+        key = (d.get('geraet') or '') if art and art[0] == 'klasse' else ''
         if key not in neueste or ts >= neueste[key][0]:
             neueste[key] = (ts, d["wert"])
     return any(w == "nicht-hilfreich" for _, w in neueste.values())
@@ -149,7 +150,8 @@ def auswertung(db: sqlite3.Connection, klasse: str, manifest: dict | None) -> di
                  "datum": meta["datum"] if meta else "", "stundentitel": meta["stundentitel"] if meta else "",
                  "pdf": meta["pdf"] if meta else "", "rolle": meta["rolle"] if meta else "",
                  "wert": d["wert"], "ts": ts}
-        neueste[(cid, d.get("geraet") or "", gkey)] = basis   # ORDER BY ts: die neueste gewinnt
+        geraet = (d.get('geraet') or '') if kind == 'klasse' else ''
+        neueste[(cid, geraet, gkey)] = basis
         if isinstance(d.get("text"), str) and d["text"].strip():
             texte.append({**basis, "text": d["text"]})
     gruppen: dict[tuple, dict] = {}

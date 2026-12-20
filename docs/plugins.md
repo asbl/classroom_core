@@ -1,0 +1,119 @@
+# Plugin-Marketplace (Protokoll `classroom.plugin/1`)
+
+Der Classroom kann mit **Plugins** verbunden werden: eigenständig betriebenen Diensten
+auf **beliebigen Servern** — zum Beispiel eine Dungeonmaster-Instanz. Da Classroom als
+Open-Source-Software überall laufen kann, gibt es keine Loopback-Annahme: Die
+Kommunikation läuft über HTTPS von Server zu Server.
+
+- Core (Protokoll, Client, URL-Prüfung, Speicher): `classroom_core/plugins.py`
+- Oberfläche: `classroom_frontend/classroom_plugins.py`, Routen unter `/classroom/plugins`
+- DB: Tabelle `classroom_plugins` (Migration 6 in `classroom_core/db.py`)
+
+## Protokoll `classroom.plugin/1`
+
+### Manifest (öffentlich, ohne Token)
+
+`GET https://plugin.example.org/.well-known/classroom-plugin.json`
+
+```json
+{
+  "protocol": "classroom.plugin/1",
+  "id": "dungeonmaster",
+  "name": "Dungeonmaster-Klausur",
+  "version": "1.0.0",
+  "description": "Freitext, max. 500 Zeichen",
+  "api_base": "https://plugin.example.org/plugin/api/v1",
+  "join_url": "https://plugin.example.org/",
+  "capabilities": ["status", "overview"]
+}
+```
+
+`id` ist `[a-z0-9-]` (max. 64), `capabilities` eine Teilmenge von `status`, `overview`,
+`launch`. **Manifest, `api_base` und `join_url` müssen dieselbe Herkunft haben**
+(Scheme + Host + Port) — ein Manifest kann so nicht auf fremde Ziele zeigen.
+
+### API (mit `Authorization: Bearer <token>`)
+
+- `GET <api_base>/status` — Live-Zählung für den Marketplace. Pflichtfelder:
+  `protocol`, `ok: true`, `name`, `version`; dazu plugin-eigene Zusatzfelder
+  (der Core validiert mit `extra="allow"`, die Marketplace-Seite zeigt skalare
+  Zusatzfelder an). Das Dungeonmaster-Referenzplugin liefert z. B. `cards`:
+
+  ```json
+  {
+    "protocol": "classroom.plugin/1", "ok": true,
+    "name": "Dungeonmaster-Klausur", "version": "1.0.0",
+    "cards": {"total": 32, "started": 13, "finished": 5}
+  }
+  ```
+
+- `GET <api_base>/overview` — optional; dokumentierte Feldliste je Karte, **ohne TANs,
+  Namen oder Antworten** (Datenminimierung).
+
+- `POST <api_base>/launch` — **Launch-Capability** (z. B. Live-Spiele). Body:
+  `{"user": "<classroom-benutzername>", "optionen": {…}}` (`optionen` optional,
+  plugin-definiert). Antwort:
+
+  ```json
+  {
+    "protocol": "classroom.plugin/1",
+    "launch_url": "https://plugin.example.org/plugin/launch?ticket=…",
+    "expires_in": 300
+  }
+  ```
+
+  Der `launch_url` muss **dieselbe Herkunft wie `api_base`** haben (der Core prüft das
+  und lehnt Offsite-Redirects ab). Der Classroom leitet die eingeloggte Lehrkraft per
+  303 dorthin um; jede Lehrkraft darf starten, anonymous wird mit 401 abgelehnt.
+  Das Plugin sollte den Link **kurzlebig und einmal einlösbar** machen (Ticket-Store
+  serverseitig): So erreicht das Plugin-eigene Admin-Credential (beim Spiele-Dienst
+  `FERN_ADMIN`) den Classroom nicht — anders als beim alten Broker, der den rohen
+  Admin-Token durchreichte. Referenz: `spiele-fernsteuerung/plugin.py`
+  (`TicketStore`, Owner-ID identisch zur bisherigen Broker-Ableitung, damit bestehende
+  Raumreservierungen bei einer Migration erhalten bleiben).
+
+Das Token liegt auf Plugin-Seite in einer Umgebungsvariable (beim Dungeonmaster:
+`PLUGIN_API_TOKEN`); ohne konfiguriertes Token ist die API deaktiviert (404).
+
+## Betrieb des Marketplace
+
+- **Installation (nur Admins):** `/classroom/plugins` → Manifest-URL + API-Token
+  eintragen. Der Server lädt das Manifest, prüft Protokoll, Herkunft und URL-Policy und
+  speichert die Instanz. Das Token wird **Fernet-verschlüsselt** mit dem Seal-Key
+  (`LTI_STATE_KEY` bzw. `CODE_PEPPER`) in der DB abgelegt und nie in HTML ausgegeben.
+- **Lehrkräfte:** sehen installierte Plugins mit **Live-Status** (serverseitiger Abruf
+  mit dem gespeicherten Token) und den Öffnen-Link zum Beitritt der Schüler:innen.
+  Installation und Entfernung bleiben Admins vorbehalten (403 für andere Rollen).
+- **Verzeichnis (optional):** `OM_PLUGIN_DIRECTORY_URL` zeigt auf eine JSON-Datei der
+  Form `{"plugins": [{"name": ..., "description": ..., "manifest_url": ...}]}`; ihre
+  Einträge erscheinen als installierbare Karten auf der Marketplace-Seite.
+- **Entwicklung/Tests:** `OM_PLUGIN_ALLOW_PRIVATE=1` erlaubt HTTP auf Loopback und
+  private Adressen (und schaltet die DNS-Prüfung ab). Niemals produktiv setzen.
+
+## Sicherheitsregeln (Server-zu-Server über öffentliche Netze)
+
+- Nur **HTTPS**; HTTP nur mit `OM_PLUGIN_ALLOW_PRIVATE=1` und Loopback-Host.
+- **SSRF-Schutz:** Hostnamen müssen öffentlich auflösen; private, Loopback-,
+  Link-Local- (inkl. 169.254.169.254), reservierte und Multicast-Adressen werden
+  abgelehnt. URLs mit Zugangsdaten oder Fragmenten sind ungültig.
+- **Keine Redirects**, Timeout (5 s) und Größenlimit (64 KiB) pro Abruf.
+- Gleiche-Herkunft-Pflicht für Manifest, `api_base` und `join_url`.
+- Schreibende Routen unter `/classroom` laufen durch die vorhandene
+  CSRF-Middleware; die Marketplace-Seite wird mit `Cache-Control: no-store`
+  ausgeliefert.
+
+## Referenz-Implementierungen
+
+- **Dungeonmaster** (Klausur-Plugin): `plugin.py` im Dungeonmaster-Projekt
+  (Manifest, Status, Overview, Token-Prüfung), Routen in `app.py`; Selbsttest
+  `test_plugin.py`.
+- **Live-Spiele** (Launch-Plugin): `plugin.py` in
+  `unterricht/mathematik/klasse-05/spiele-fernsteuerung/` (Manifest, Status mit
+  plugin-eigenen Feldern, Launch mit Single-Use-Tickets, Bereitschaftsseite),
+  Routen in `server.py` (`FERN_PLUGIN_TOKEN`, `FERN_PLUGIN_BASE_URL`,
+  `FERN_PLUGIN_NAME`); Selbsttest `test_plugin.py` dort.
+
+Beide sind mit eigenen Testdateien sowie im Classroom über
+`tests/test_plugins.py` (Core) und `tests/test_plugins_page.py` (Frontend,
+inkl. Launch-Route) abgesichert; ein lokaler End-to-End-Lauf (echter Classroom
+gegen echte Plugin-Instanz) wurde für beide Plugins durchgeführt.

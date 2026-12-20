@@ -8,6 +8,72 @@ from statistics import median, quantiles
 from .stats import SCHULZEIT
 
 
+def material_export(db, webroot, klasse=None):
+    from . import feedback
+    from .manifest import stunden_id
+    from .stats import err_codes, load_manifest, lokalzeit, manifest_index, num
+
+    gruppen = {}
+    stimmen = []
+    for (name,) in db.execute('SELECT DISTINCT klasse FROM codes WHERE revoked=0'):
+        if klasse and name != klasse:
+            continue
+        manifest = load_manifest(webroot, name)
+        index = manifest_index(manifest)
+        je_blatt = {}
+        for material in feedback.auswertung(db, name, manifest)['materialien']:
+            if material['pdf']:
+                stimmen.append({'klasse': name, 'stunde': material['stunde'], 'material': material['material'],
+                                **bewertung(material['hilfreich'], material['nicht_hilfreich'])})
+                je_blatt[material['stunde'], material['material']] = stimmen[-1]
+        zuordnung = {}
+        for stunde_meta in (manifest or {}).get('stunden', []):
+            kennung = stunden_id(stunde_meta)
+            blaetter = defaultdict(list)
+            for blatt in stunde_meta.get('material') or []:
+                if blatt.get('titel') and blatt.get('kind') not in ('loesung', 'presentation'):
+                    blaetter[blatt['titel']].append(blatt.get('name'))
+            for uebung in stunde_meta.get('uebungen') or []:
+                treffer = blaetter.get(uebung.get('gruppe'), [])
+                if len(treffer) == 1 and (kennung, treffer[0]) in je_blatt:
+                    zuordnung[kennung, uebung['set']] = je_blatt[kennung, treffer[0]]
+        for stunde, nummer, version, zeit, daten in db.execute(
+                'SELECT stunde,set_id,version,ts,data FROM events JOIN codes ON codes.id=events.code_id '
+                "WHERE codes.revoked=0 AND codes.klasse=? AND events.type='task'", (name,)):
+            meta = index.get((stunde or '', nummer), {})
+            sid = meta.get('stunde', stunde or '')
+            key = name, sid, nummer, version or ''
+            try:
+                werte = json.loads(daten)
+            except ValueError:
+                continue
+            if not isinstance(werte, dict) or not nummer:
+                continue
+            if key not in gruppen:
+                gruppe = gruppe_fuer({'klasse': name, 'stunde': sid, 'set': nummer, 'v': version})
+                gruppe.update(titel=meta.get('titel', nummer), zeitbasis='Aufgabe', wiederholungen=0)
+                for feld in ('codes', 'erledigt', 'runden'):
+                    del gruppe[feld]
+                if (sid, nummer) in zuordnung:
+                    gruppe['feedback'] = zuordnung[sid, nummer]
+                gruppen[key] = gruppe
+            gruppe = gruppen[key]
+            tag = lokalzeit(zeit, '%Y-%m-%d')
+            gruppe['n'] += 1
+            gruppe['wiederholungen'] += int(werte.get('rep') == 1)
+            feld = 'okHint' if num(werte.get('hint')) else 'ok0'
+            feld = feld if werte.get('ok') == 1 else 'wrong'
+            gruppe[feld] += 1
+            tageswerte(gruppe, tag, feld == 'ok0', feld == 'okHint', feld == 'wrong')
+            gruppe['fehler'].update(err_codes(werte))
+            dauer = num(werte.get('ms'))
+            if dauer:
+                gruppe['ms'] += dauer
+                gruppe['zeit_n'] += 1
+                gruppe['zeiten'].append(dauer)
+    return {'versionen': [kennzahlen(gruppe) for gruppe in gruppen.values()], 'feedback': stimmen}
+
+
 def bewertung(positiv, negativ):
     gesamt = positiv + negativ
     return {'hilfreich': positiv, 'nicht_hilfreich': negativ, 'gesamt': gesamt,

@@ -35,13 +35,13 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
         return denied
     db: sqlite3.Connection = app.state.db
     klasse = _klasse_wahl(app, request)
-    if not klasse:
-        return _leer("Selbstdiagnose", "/lehrkraft/diagnose")
+    if klasse not in _klassen(app):
+        return _leer(app, "Selbstdiagnose", "/lehrkraft/diagnose", klasse)
     manifest, bogen = _bogen_wahl(app, request, klasse)
     parts = ["<h1>Selbstdiagnose</h1>", _filter(app, "/lehrkraft/diagnose", klasse)]
     if not bogen:
         parts.append("<p class='muted'>In dieser Klasse ist noch kein Selbstdiagnosebogen veröffentlicht.</p>")
-        return HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose"))
+        return HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose", klasse))
     alle = sd.boegen(manifest)
     if len(alle) > 1:
         parts.append("<div class='filter'>" + "".join(
@@ -85,7 +85,7 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
                          f"<td>{c['eingetragen']} von {len(bogen['items'])}</td>"
                          f"<td>{_e(', '.join(c['ueben']) or '—')}</td><td>{_e(', '.join(c['ueberschaetzt']) or '—')}</td></tr>"
                          for c in a["codes"]) + "</table></div></details>")
-    resp = HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose"))
+    resp = HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose", klasse))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -113,8 +113,8 @@ def feedback_page(request: Request, app) -> HTMLResponse:
         return denied
     db: sqlite3.Connection = app.state.db
     klasse = _klasse_wahl(app, request)
-    if not klasse:
-        return _leer("Feedback", "/lehrkraft/feedback")
+    if klasse not in _klassen(app):
+        return _leer(app, "Feedback", "/lehrkraft/feedback", klasse)
     a = fb.auswertung(db, klasse, load_manifest(_webroot(app), klasse))
     parts = ["<h1>Feedback der Kinder</h1>", _filter(app, "/lehrkraft/feedback", klasse)]
     if not a["materialien"]:
@@ -153,7 +153,7 @@ def feedback_page(request: Request, app) -> HTMLResponse:
                      "Gerät) zählt. Kommentare sind Freitext der Kinder (serverseitig auf 280 Zeichen begrenzt), "
                      "pseudonym über das Code-Label. „zuweisen“ legt eine Förderung an, die nur Einzelcodes mit "
                      "„nicht hilfreich“-Feedback zu diesem Material sehen.</p>")
-    resp = HTMLResponse(_page("Feedback", "".join(parts), "/lehrkraft/feedback"))
+    resp = HTMLResponse(_page("Feedback", "".join(parts), "/lehrkraft/feedback", klasse))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

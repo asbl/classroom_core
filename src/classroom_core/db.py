@@ -31,9 +31,10 @@ CREATE TABLE IF NOT EXISTS events (
   code_id INTEGER NOT NULL REFERENCES codes(id),
   ts INTEGER NOT NULL,                  -- Unix-Sekunden; vom Client gemeldeter Zeitpunkt
   received TEXT NOT NULL,               -- Server-Zeitpunkt des Empfangs (ISO)
-  type TEXT NOT NULL,                   -- task | round | session | open
+  type TEXT NOT NULL,                   -- task | round | session | open | diagnose | feedback
   set_id TEXT,                          -- Uebungsset aus dem Publish-Manifest
   stunde TEXT,                          -- Datum der Stunde (JJJJ-MM-TT)
+  version TEXT,                         -- App-Version (sha256[:16] der App-Datei beim Publish, bzw. vom Client gemeldet)
   data TEXT NOT NULL                    -- JSON: LA.log-Satz bzw. Runden-Zusammenfassung
 );
 CREATE INDEX IF NOT EXISTS idx_events_code ON events(code_id, type, ts);
@@ -71,6 +72,11 @@ CREATE TABLE IF NOT EXISTS foerder (
   created TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_foerder_klasse ON foerder(klasse, stunde);
+CREATE TABLE IF NOT EXISTS foerder_empfaenger (
+  foerder_id INTEGER NOT NULL REFERENCES foerder(id) ON DELETE CASCADE,
+  code_id INTEGER NOT NULL REFERENCES codes(id) ON DELETE CASCADE,
+  PRIMARY KEY (foerder_id, code_id)
+);
 CREATE TABLE IF NOT EXISTS loesung_freigabe (
   klasse TEXT NOT NULL,
   blatt TEXT NOT NULL,                  -- '*' = Standard der Klasse, sonst '<datum>|<name>' der Lösung
@@ -100,7 +106,12 @@ CREATE TABLE IF NOT EXISTS classroom_auftraege (
   modus TEXT NOT NULL DEFAULT 'code',   -- 'code' (Beitritt per Code+Pseudonym) | 'lti' (nur LTI-Launch) | 'beide'
   positionen TEXT NOT NULL,             -- JSON: [{klasse, stunde, set, titel, url}]
   expires TEXT NOT NULL,                -- ISO-Datum; danach wird der Auftrag samt Daten gelöscht
-  created TEXT NOT NULL
+  created TEXT NOT NULL,
+  lti_ref TEXT UNIQUE,                   -- Deep-Linking-Auftrag: SHA-256(iss|deployment|context|positionen); sonst NULL
+  lti_iss TEXT,                          -- Plattform (iss) des Deep-Linking-Auftrags
+  lti_deployment TEXT,                   -- deployment_id des Deep-Linking-Auftrags
+  lti_context TEXT,                      -- Moodle-Kurs (context id)
+  lti_memberships_url TEXT               -- NRPS-Endpunkt des Kurses (nur URL, keine Personendaten)
 );
 CREATE TABLE IF NOT EXISTS classroom_pseudonyme (
   id INTEGER PRIMARY KEY,
@@ -109,6 +120,17 @@ CREATE TABLE IF NOT EXISTS classroom_pseudonyme (
   quelle TEXT NOT NULL,                 -- 'code' | 'lti'
   created TEXT NOT NULL,
   UNIQUE (auftrag_id, quelle, pseudonym)
+);
+CREATE TABLE IF NOT EXISTS classroom_runden (
+  id INTEGER PRIMARY KEY,
+  pseudonym_id INTEGER NOT NULL REFERENCES classroom_pseudonyme(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL, runde TEXT, erstellt TEXT NOT NULL, daten TEXT NOT NULL,
+  UNIQUE(pseudonym_id, pos, runde)
+);
+CREATE TABLE IF NOT EXISTS classroom_feedback (
+  pseudonym_id INTEGER NOT NULL REFERENCES classroom_pseudonyme(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL, wert TEXT NOT NULL, kommentar TEXT NOT NULL,
+  PRIMARY KEY(pseudonym_id, pos)
 );
 CREATE TABLE IF NOT EXISTS classroom_fortschritt (
   pseudonym_id INTEGER NOT NULL REFERENCES classroom_pseudonyme(id) ON DELETE CASCADE,
@@ -134,6 +156,11 @@ CREATE TABLE IF NOT EXISTS classroom_recovery (
   lehrer_id INTEGER NOT NULL REFERENCES classroom_lehrer(id) ON DELETE CASCADE,
   digest TEXT NOT NULL,
   PRIMARY KEY (lehrer_id, digest)
+);
+CREATE TABLE IF NOT EXISTS classroom_sessions (
+  token_hash TEXT PRIMARY KEY,          -- SHA-256(Cookie-Token); das Token selbst wird nie gespeichert
+  username TEXT NOT NULL,
+  exp TEXT NOT NULL                     -- ISO-Zeitstempel (UTC)
 );
 CREATE TABLE IF NOT EXISTS classroom_einladungen (
   id INTEGER PRIMARY KEY,
@@ -171,6 +198,13 @@ def _migration_1(db: sqlite3.Connection) -> None:
         db.execute('ALTER TABLE classroom_auftraege ADD COLUMN lehrer_id INTEGER REFERENCES classroom_lehrer(id)')
     if 'totp_counter' not in {row[1] for row in db.execute('PRAGMA table_info(classroom_lehrer)')}:
         db.execute('ALTER TABLE classroom_lehrer ADD COLUMN totp_counter INTEGER NOT NULL DEFAULT -1')
+    # Deep-Linking-/NRPS-Spalten (LTI 1.3): lti_ref verankert den per Moodle ausgewählten
+    # Auftrag eindeutig; memberships_url ist nur der NRPS-Endpunkt des Kurses.
+    for spalte, typ in (("lti_ref", "TEXT"), ("lti_iss", "TEXT"), ("lti_deployment", "TEXT"),
+                        ("lti_context", "TEXT"), ("lti_memberships_url", "TEXT")):
+        if spalte not in {row[1] for row in db.execute('PRAGMA table_info(classroom_auftraege)')}:
+            db.execute(f'ALTER TABLE classroom_auftraege ADD COLUMN {spalte} {typ}')
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_classroom_lti_ref ON classroom_auftraege(lti_ref)')
     db.execute('CREATE INDEX IF NOT EXISTS classroom_owner ON classroom_auftraege(lehrer_id)')
     db.execute("UPDATE classroom_auftraege SET lehrer_id=(SELECT id FROM classroom_lehrer "
                "WHERE aktiv=1 AND rolle='admin' ORDER BY username='admin' DESC,id LIMIT 1) WHERE lehrer_id IS NULL")
@@ -237,7 +271,59 @@ def _migration_4(db: sqlite3.Connection) -> None:
 )""")
 
 
-MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4)
+def _spalten(db: sqlite3.Connection, tabelle: str) -> set[str]:
+    return {row[1] for row in db.execute(f"PRAGMA table_info({tabelle})")}
+
+
+def _migration_5(db: sqlite3.Connection) -> None:
+    """Stand von online-material übernehmen (Zusammenführung 2026-12-19), idempotent.
+
+    App-Version je Event, Cockpit-Förderung an einzelne Codes, Deep-Linking/NRPS-Spalten
+    der Aufträge und serverseitige Classroom-Sitzungen. Datenbanken, die online-material
+    schon ohne Versionsnummer angelegt hat, haben einzelne Teile bereits.
+    """
+    if "version" not in _spalten(db, "events"):
+        db.execute("ALTER TABLE events ADD COLUMN version TEXT")
+    db.execute("""CREATE TABLE IF NOT EXISTS foerder_empfaenger (
+  foerder_id INTEGER NOT NULL REFERENCES foerder(id) ON DELETE CASCADE,
+  code_id INTEGER NOT NULL REFERENCES codes(id) ON DELETE CASCADE,
+  PRIMARY KEY (foerder_id, code_id)
+)""")
+    vorhanden = _spalten(db, "classroom_auftraege")
+    for spalte in ("lti_ref", "lti_iss", "lti_deployment", "lti_context", "lti_memberships_url"):
+        if spalte not in vorhanden:
+            db.execute(f"ALTER TABLE classroom_auftraege ADD COLUMN {spalte} TEXT")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_classroom_lti_ref ON classroom_auftraege(lti_ref)")
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_sessions (
+  token_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  exp TEXT NOT NULL
+)""")
+
+
+def _migration_6(db: sqlite3.Connection) -> None:
+    """Plugin-Marketplace: installierte entfernte Plugin-Instanzen (classroom.plugin/1).
+
+    Das API-Token liegt nur Fernet-verschlüsselt in token_enc (Schlüssel: Seal-Key),
+    niemals im Klartext. Ein Plugin ist ein eigenständig betriebener Dienst auf einem
+    beliebigen Server; der Classroom kommuniziert über HTTPS mit ihm.
+    """
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_plugins (
+  id INTEGER PRIMARY KEY,
+  plugin_id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  manifest_url TEXT NOT NULL,
+  api_base TEXT NOT NULL,
+  join_url TEXT NOT NULL,
+  capabilities TEXT NOT NULL DEFAULT '[]',   -- JSON-Liste, z. B. ["status","launch"]
+  token_enc TEXT NOT NULL,
+  lehrer_id INTEGER REFERENCES classroom_lehrer(id),
+  created TEXT NOT NULL
+)""")
+
+
+MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

@@ -13,11 +13,12 @@ from .config import Settings
 from .db import DB_NAME, connect
 
 PRODUCTS = ('material', 'classroom', 'courses')
-MATERIAL = ('codes', 'events', 'user_storage', 'xapi_statements', 'foerder',
+MATERIAL = ('codes', 'events', 'user_storage', 'xapi_statements', 'foerder', 'foerder_empfaenger',
             'loesung_freigabe', 'hervorhebung')
 CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt',
-             'classroom_runden', 'classroom_feedback')
+             'classroom_runden', 'classroom_feedback', 'classroom_sessions',
+             'player_attempts', 'player_events')
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 

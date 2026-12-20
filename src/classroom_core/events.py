@@ -1,15 +1,23 @@
 """POST /api/events — Events der Lernapps (core/report.js) entgegennehmen.
 
 Auth: Header `X-Code` (fetch-Flush) oder Feld `code` im Body (pagehide-Beacon — Beacons erlauben
-keine Header). Body: {events: [{v, id, ts, type, set, stunde, data}], code?}. Antwort:
+keine Header). Body: {events: [{v, id, ts, type, set, stunde, app_version, data}], code?}. Antwort:
 {accepted, duplicate, rejected}, bei receipts=true zusätzlich ein Status pro Position in Eingabereihenfolge.
 Unbekannter/abgelaufener Code -> 401. Der Code steht nie in der URL und
 wird nicht geloggt (uvicorn ohne Access-Log, nginx ohne $args).
+
+App-Version (`version`-Spalte): optionales Event-Feld `app_version` (Version der meldenden App,
+z. B. ihr Build-Hash). Fehlt es oder ist es ungültig, wird die Version aus dem veröffentlichten Manifest
+aufgelöst (Publish trägt dort je Übung `v` = sha256[:16] der App-Datei ein). So landen Zeit- und
+Erfolgsdaten jedes Events unter der App-Version, zu der die Übung gehört — wird die App
+überarbeitet und neu publiziert, beginnen die Statistiken unter der neuen Version
+(app/appstats.py wertet nur die laut Manifest aktuelle Version aus).
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -20,12 +28,37 @@ from .codes import is_valid_format, verify_code
 from .diagnose import gueltiges_event as diagnose_gueltig
 from .feedback import gueltiges_event as feedback_gueltig
 from .config import Settings
-from .manifest import einsatz_teile
+from .manifest import app_stunde, einsatz_teile, stunden_aliasse, stunden_id
+from .stats import load_manifest
 
 ALLOWED_TYPES = {"task", "round", "session", "open", "diagnose", "feedback"}   # diagnose: Selbstdiagnose (app/diagnose.py), feedback: Material-Feedback (app/feedback.py)
 MAX_EVENTS = 1000
 MAX_DATA_BYTES = 16 * 1024
 MAX_TS_SKEW = 86400  # Client-Uhr darf einen Tag abweichen
+VERSION_RE = re.compile(r"[0-9A-Za-z._-]{1,64}")
+
+
+def gueltige_version(v) -> str | None:
+    """App-Version aus Client-Daten: nur kurze Kennungen, sonst None."""
+    return v if isinstance(v, str) and VERSION_RE.fullmatch(v) else None
+
+
+def versionskarte(settings: Settings, klasse: str) -> dict[tuple[str, str], str]:
+    """{(Stundenangabe, set_id): App-Version} aus dem veröffentlichten Manifest (uebungen[].v).
+    Stundenangabe kann id, datum oder die stunde aus der App-URL sein — wie in stats.manifest_index."""
+    manifest = load_manifest(settings.webroot, klasse)
+    karte: dict[tuple[str, str], str] = {}
+    for stunde in (manifest or {}).get("stunden", []) or []:
+        sid = stunden_id(stunde)
+        for u in stunde.get("uebungen") or []:
+            set_id = u.get("set")
+            if not isinstance(set_id, str) or not set_id:
+                continue
+            v = str(u.get("v") or "")
+            for angabe in {sid, str(stunde.get("datum") or ""), app_stunde(str(u.get("url") or "")),
+                           *stunden_aliasse(stunde)}:
+                karte[(angabe, set_id)] = v
+    return karte
 
 
 def _valid_event(e) -> bool:
@@ -39,6 +72,8 @@ def _valid_event(e) -> bool:
     if not isinstance(e.get("type"), str) or e["type"] not in ALLOWED_TYPES:
         return False
     if not isinstance(e.get("data"), dict):
+        return False
+    if e.get("app_version") is not None and gueltige_version(e["app_version"]) is None:
         return False
     if e["type"] == "diagnose" and not diagnose_gueltig(e["data"]):
         return False
@@ -82,17 +117,26 @@ async def post_events(request: Request, settings: Settings, db: sqlite3.Connecti
         return JSONResponse({"detail": "events muss eine nicht leere Liste (max. 1000) sein."}, status_code=400)
     received = datetime.now(timezone.utc).isoformat(timespec="seconds")
     receipts = []
+    vkarte = None   # wird erst bei Bedarf aus dem Manifest aufgebaut (einmalig pro Request)
     with db:   # ein Commit am Ende, Rollback bei Fehlern — keine halben Transaktionen offen lassen
         for e in events:
             if not _valid_event(e):
                 receipts.append("rejected")
                 continue
-            sid = e.get("set") or None
+            set_plain = einsatz_teile(e["set"])[1] if e.get("set") else e.get("set")
+            version = gueltige_version(e.get("app_version"))
+            if version is None:
+                if not set_plain:
+                    version = ""
+                else:
+                    if vkarte is None:
+                        vkarte = versionskarte(settings, who["klasse"])
+                    version = vkarte.get((e.get("stunde") or "", set_plain), "")
             cur = db.execute(
-                "INSERT OR IGNORE INTO events(event_id, code_id, ts, received, type, set_id, stunde, data)"
-                " VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO events(event_id, code_id, ts, received, type, set_id, stunde, version, data)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
                 (e["id"], who["id"], e["ts"], received, e["type"],
-                 einsatz_teile(sid)[1] if sid else None, e.get("stunde"),
+                 set_plain, e.get("stunde"), version,
                  json.dumps(e["data"], ensure_ascii=False)),
             )
             receipts.append("accepted" if cur.rowcount else "duplicate")

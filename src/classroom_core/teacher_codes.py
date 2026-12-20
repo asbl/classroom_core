@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from . import codes
 from .stats import done_einsaetze, done_marks, err_codes, load_manifest, lokalzeit, manifest_index, task_stats
 from .teacher_auth import _require
-from .teacher_layout import _e, _page, _typ, _webroot
+from .teacher_layout import _e, _klassen_query, _page, _typ, _webroot
 
 CODES_FORM = """
       <h1>Codes erzeugen</h1>
@@ -53,7 +53,7 @@ def codes_form_page(request: Request, app, fehler: str = "", werte: dict | None 
     denied = _require(request, app)
     if denied:
         return denied
-    w = werte or {}
+    w = werte or {"klasse": request.query_params.get("klasse", "")}
     kind = str(w.get("kind") or "einzeln")
     body = CODES_FORM.format(
         fehler=f"<p class='fehler'>{html.escape(fehler)}</p>" if fehler else "",
@@ -63,7 +63,7 @@ def codes_form_page(request: Request, app, fehler: str = "", werte: dict | None 
         klasse=html.escape(str(w.get("klasse") or "")),
         lerngruppe=html.escape(str(w.get("lerngruppe") or "")),
         expires=html.escape(str(w.get("expires") or "")))
-    return HTMLResponse(_page("Codes erzeugen", body, "/lehrkraft/codes"), status_code=status)
+    return HTMLResponse(_page("Codes erzeugen", body, "/lehrkraft/codes", w.get("klasse")), status_code=status)
 
 
 async def create_codes(request: Request, app):
@@ -91,14 +91,15 @@ async def create_codes(request: Request, app):
     rows = "".join(f"<tr><td class='code'>{html.escape(code)}</td><td>{html.escape(result['klasse'])}</td>"
                    f"<td>{html.escape(result['lerngruppe'])}</td><td>{html.escape(result['expires'])}</td></tr>"
                    for code in result["codes"])
+    query = _klassen_query(result["klasse"])
     body = (f"<h1>{html.escape(titel)} — {html.escape(result['lerngruppe'])}</h1>"
             "<p class='lead'><b>Jetzt notieren oder drucken.</b> Später lässt sich jeder Code "
             "in der Übersicht per Klick wieder ansehen.</p>"
             "<div class='tablewrap'><table><tr><th>Code</th><th>Klasse</th><th>Gruppe</th><th>Ablauf</th></tr>"
             + rows + "</table></div>"
-            "<p class='noprint'><a href='/lehrkraft/codes'>Weitere Codes erzeugen</a> · "
-            "<a href='/lehrkraft/'>Zur Übersicht</a></p>")
-    response = HTMLResponse(_page("Codes erzeugt", body, "/lehrkraft/codes"))
+            f"<p class='noprint'><a href='/lehrkraft/codes{query}'>Weitere Codes erzeugen</a> · "
+            f"<a href='/lehrkraft/{query}'>Zur Übersicht</a></p>")
+    response = HTMLResponse(_page("Codes erzeugt", body, "/lehrkraft/codes", result["klasse"]))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -133,7 +134,7 @@ def _code_detail(app, code_id: int, fehler: str = "", hinweis: str = "", status:
     parts = [f"<h1>Code {html.escape(row[1])}</h1>",
              f"<p class='lead'>{_typ(row[6])} · {html.escape(row[2])} · {html.escape(row[3])} · "
              f"Ablauf {html.escape(row[4])}{' · gesperrt' if row[5] else ''} · {login_txt} · "
-             "<a href='/lehrkraft/'>Zur Übersicht</a></p>",
+             f"<a href='/lehrkraft/{_klassen_query(row[2])}'>Zur Übersicht</a></p>",
              _code_verwaltung(app, row, fehler, hinweis),
              "<h2>Sets</h2><div class='tablewrap'><table><tr><th>Set</th><th>Stunde</th><th>Pflicht</th><th>Aufgaben</th>"
              "<th>ohne Hilfe</th><th>falsch</th><th>Fehlertypen</th><th>Häkchen</th></tr>"]
@@ -182,7 +183,7 @@ def _code_detail(app, code_id: int, fehler: str = "", hinweis: str = "", status:
                      f"<td>{_e(', '.join(err_codes(d)))}</td><td>{_e(d.get('hint', 0))}</td>"
                      f"<td>{_e(d.get('ms', ''))}</td><td>{_e(d.get('rep', ''))}</td></tr>")
     parts.append("</table></div></details>")
-    response = HTMLResponse(_page(f"Code {row[1]}", "".join(parts)), status_code=status)
+    response = HTMLResponse(_page(f"Code {row[1]}", "".join(parts), klasse=row[2]), status_code=status)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -274,7 +275,7 @@ def _entfernen_confirm(app, code_id: int) -> HTMLResponse:
         body = (f"<h1>Code {html.escape(row[1])} ist bereits gesperrt</h1>"
                 "<p class='lead'>Er kann nicht mehr verwendet werden; seine Daten wurden bereits entfernt.</p>"
                 f"<p><a href='/lehrkraft/code/{row[0]}'>Zurück zum Code</a> · "
-                "<a href='/lehrkraft/'>Zur Übersicht</a></p>")
+                f"<a href='/lehrkraft/{_klassen_query(row[2])}'>Zur Übersicht</a></p>")
     else:
         body = (f"<h1>Code {html.escape(row[1])} entfernen?</h1>"
                 f"<p class='lead'>{html.escape(row[2])} · {html.escape(row[3])}</p>"
@@ -285,7 +286,7 @@ def _entfernen_confirm(app, code_id: int) -> HTMLResponse:
                 "<input type='hidden' name='bestaetigt' value='1'>"
                 "<p><button type='submit' class='gefahr'>Ja, Code entfernen und Daten löschen</button></p></form>"
                 f"<p class='hinweis'><a href='/lehrkraft/code/{row[0]}'>Abbrechen</a></p>")
-    response = HTMLResponse(_page("Code entfernen", body))
+    response = HTMLResponse(_page("Code entfernen", body, klasse=row[2]))
     response.headers["Cache-Control"] = "no-store"
     return response
 

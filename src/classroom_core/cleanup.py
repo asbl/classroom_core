@@ -20,6 +20,7 @@ LOG = logging.getLogger("online-material.cleanup")
 
 
 def purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
+    db.execute("DELETE FROM foerder_empfaenger WHERE code_id = ?", (code_id,))
     events = db.execute("DELETE FROM events WHERE code_id = ?", (code_id,)).rowcount
     xapi = db.execute("DELETE FROM xapi_statements WHERE code_id = ?", (code_id,)).rowcount
     storage = db.execute("DELETE FROM user_storage WHERE code_id = ?", (code_id,)).rowcount

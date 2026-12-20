@@ -1,6 +1,6 @@
 """Auswertung der Events für das Lehrkraft-Dashboard (Plan Abschnitt 7) — reine Funktionen.
 
-Klassifikation wie in mathe-lernapps core/log.js:
+Klassifikation wie in mathe-apps-container engines/grundschule/core/log.js:
   ok && !hint  = ohne Hilfe richtig   (ok0)
   ok && hint>0 = mit Hilfe richtig    (okHint)
   !ok          = falsch (Lösung gezeigt)
@@ -183,7 +183,13 @@ def task_stats(rows, mindex) -> dict:
     return s
 
 
-def code_rows(db, webroot, klasse=None):
+def cockpit_zeitraum():
+    jetzt = datetime.now(SCHULZEIT)
+    start = jetzt.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6)
+    return start.timestamp(), jetzt.timestamp()
+
+
+def code_rows(db, webroot, klasse=None, *, zeitraum=None):
     """Pro Code: Stammdaten + task_stats. Lädt je Klasse das Manifest aus dem Webroot.
     Liefert Liste von Dicts für Dashboard/Export."""
     sql = "SELECT c.id, c.klasse, c.lerngruppe, c.label, c.expires, c.revoked, c.created, c.kind FROM codes c"
@@ -208,6 +214,9 @@ def code_rows(db, webroot, klasse=None):
         out.append({"id": cid, "klasse": kl, "lerngruppe": lg, "label": label,
                     "expires": expires, "revoked": bool(revoked), "created": created,
                     "kind": kind or "einzeln", "stats": stats})
+        if zeitraum is not None:
+            seit, bis = zeitraum
+            out[-1]["aktuell"] = task_stats((row for row in rows if seit <= row[0] <= bis), manifests[kl])
     return out
 
 
@@ -325,7 +334,8 @@ def set_overview(db, webroot, klasse=None) -> list[dict]:
         ).fetchall()
         for einsatz, ps in task_stats(rows, index_fuer(kl))["per_einsatz"].items():
             o = out.setdefault((kl, einsatz), {"set_id": ps["set_id"], "titel": ps["titel"], "pflicht": ps["pflicht"],
-                                               "klasse": kl, "datum": ps["datum"], "stundentitel": ps["stundentitel"],
+                                               "klasse": kl, "stunde": einsatz_teile(einsatz)[0],
+                                               "datum": ps["datum"], "stundentitel": ps["stundentitel"],
                                                "codes": 0, "n": 0, "ok0": 0, "okHint": 0, "wrong": 0, "ms": 0,
                                                "fehler": {}, "erledigt": 0})
             o["codes"] += 1
@@ -350,7 +360,8 @@ def set_overview(db, webroot, klasse=None) -> list[dict]:
             stunde, set_id = einsatz_teile(einsatz)
             meta = index[(stunde, set_id)]
             o = out.setdefault((kl, einsatz), {"set_id": set_id, "titel": meta["titel"], "pflicht": meta["pflicht"],
-                                               "klasse": kl, "datum": meta["datum"], "stundentitel": meta["stundentitel"],
+                                               "klasse": kl, "stunde": stunde,
+                                               "datum": meta["datum"], "stundentitel": meta["stundentitel"],
                                                "codes": 0, "n": 0, "ok0": 0, "okHint": 0, "wrong": 0, "ms": 0,
                                                "fehler": {}, "erledigt": 0})
             o["erledigt"] += 1

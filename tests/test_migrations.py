@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from contextlib import closing
 
@@ -11,9 +12,11 @@ def test_legacy_upgrade_keeps_progress(tmp_path):
     with closing(sqlite3.connect(path)) as legacy:
         schema = db.SCHEMA.replace('UNIQUE (auftrag_id, quelle, pseudonym)',
                                    'UNIQUE (auftrag_id, pseudonym)')
+        # Altstand vor Deep Linking: Aufträge ohne lti_*-Spalten.
+        schema = re.sub(r'(created TEXT NOT NULL),\n  lti_ref.*?\n\);', r'\1\n);', schema, flags=re.S)
         legacy.executescript('\n'.join(line for line in schema.splitlines()
                                        if line != '  lehrer_id INTEGER NOT NULL REFERENCES classroom_lehrer(id),'
-                                       and not line.startswith(('  totp_counter ', '  event_id ', '  label '))))
+                                       and not line.startswith(('  totp_counter ', '  event_id ', '  label ', '  version ', '  lti_'))))
         legacy.executescript("""
             INSERT INTO classroom_lehrer(id, username, passwort_hash, created, rolle)
                 VALUES (1, 'admin', 'test', '2026', 'admin');
@@ -30,6 +33,10 @@ def test_legacy_upgrade_keeps_progress(tmp_path):
             assert database.execute('SELECT lehrer_id FROM classroom_auftraege').fetchone() == (1,)
             database.execute('SELECT event_id FROM events')
             database.execute('SELECT label FROM codes')
+            database.execute('SELECT version FROM events')
+            database.execute('SELECT lti_ref, lti_memberships_url FROM classroom_auftraege')
+            database.execute('SELECT foerder_id FROM foerder_empfaenger')
+            database.execute('SELECT token_hash FROM classroom_sessions')
             if not attempt:
                 database.execute("INSERT INTO classroom_pseudonyme VALUES (2, 1, 'Test', 'lti', '2026')")
                 database.commit()

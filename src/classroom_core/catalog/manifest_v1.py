@@ -314,6 +314,8 @@ def to_manifest_v1(catalog: Catalog) -> dict:
             stunde["id_alt"] = list(collection.aliases)
         stunde = _zusammen(stunde, thaw(collection.props))
         for section in collection.sections:
+            if section.props:
+                raise ValueError(f"Abschnittsangaben in {section.slug!r} haben keine Schema-1-Form.")
             if section.slug not in SLOTS:
                 raise ValueError(f"Abschnitt {section.slug!r} hat keine Schema-1-Form.")
             stunde[section.slug] = [placement_v1(catalog, section.slug, p) for p in section.entries]

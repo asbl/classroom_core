@@ -71,8 +71,8 @@ Webroot-Layout, `due`-Semantik) steht nur in [catalog/schema_v1.py](src/classroo
 
 - `ContentItem`: stabile Material-ID (`lernapp:<datei>`, `doc:<klasse>:h-<Hash des normalisierten
   PDF-Pfads>`, `foerder:<klasse>:<id>`, `extern:h-…`), Fachangaben, Rolle, Sichtbarkeit, Aliasse
-- `ContentVersion`: unveränderlicher Stand mit Dateien nach Rolle, `revision` (Schema 1: `v`),
-  `sha256` und Player-Startdatei; ein abweichender Stand ergibt eine neue Version
+- `ContentVersion`: unveränderlicher Stand mit Dateien nach Rolle (`pdf`, `thumb`, `html`, `h5p`),
+  `revision` (Schema 1: `v`), `sha256` und Player-Startdatei; ein abweichender Stand ergibt eine neue Version
 - `Placement`: Einsatz mit eigener Kennung `<stunde>:<bereich>:<schlüssel>`, gepinnter Version
   und den früheren Schlüsseln gespeicherter Daten (`om:<stunde>:<set>`, `<set>`, `<datum>|<name>`)
 - `Collection` (Stunde oder Kurs) mit `Section`-Abschnitten: Bereiche einer Stunde
@@ -90,6 +90,17 @@ Stundenkennungen, abweichende Metadaten desselben Inhalts) stehen gekapselt in
 über den Katalog: Es liefert die Schema-1-Projektion als eigene Kopie und vergleicht sie bei
 jedem neuen Dateistand mit der Datei. Ist ein Manifest nicht als Katalog darstellbar oder weicht
 die Projektion ab, liefert es den Dateiinhalt wie bisher und meldet das im Log.
+
+**Kursraum-Import:** `from_course_preview()` in
+[catalog/course_preview.py](src/classroom_core/catalog/course_preview.py) liest das versionierte,
+pfadbereinigte Format `h5p-courses.preview/1` aus `h5p_courses.catalog_export.export_course_preview()`.
+Der MDX-Parser bleibt dabei ausschließlich im Erzeuger. Eine Kurs-Collection erhält Kapitel als
+`Section`s; H5P-Aktivitäten werden als `h5p:<kurs>:<aktivität>` mit gepinnter Paket-SHA256 und
+einer `h5p`-Datei abgebildet. Externe Player behalten ihre `ref` als Material-ID und bleiben ohne
+erfundenen Hash als auflösbare Referenz bestehen. Absolute Serverpfade, fehlende Pakete/Kapitel,
+doppelte IDs und unbekannte Felder werden abgelehnt. Der Hash stammt aus dem Erzeugerplan; die
+Paketbytes dagegen muss der spätere Release-Endpunkt gegen ihn prüfen. Das ist noch kein
+Release-Endpunkt und migriert keine Lerngruppen, Lernstände oder die Kursraum-Laufzeit.
 
 ## Paketstruktur `classroom_core.player`
 

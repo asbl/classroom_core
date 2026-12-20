@@ -48,7 +48,7 @@ Slug = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2048)]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
-FileRole = Literal["pdf", "thumb", "html"]
+FileRole = Literal["pdf", "thumb", "html", "h5p"]
 Visibility = Literal["public", "teacher"]
 
 
@@ -168,6 +168,7 @@ class Section(_Model):
     optional: bool = False
     hidden: bool = False
     entries: tuple[Placement, ...] = ()
+    props: Props = Field(default_factory=_leer)  # erzeugerbezogene Angaben, z. B. Kursquelle
 
 
 class Collection(_Model):

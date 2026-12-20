@@ -1,10 +1,12 @@
 """Inhaltskatalog `classroom.catalog/1` — öffentlicher Einstieg (ADR 0001).
 
-- model:       ContentItem, ContentVersion, Placement, Section, Collection, Catalog
-- manifest_v1: verlustfreie Abbildung Klassenmanifest Schema 1 <-> Katalog
-- reader:      CatalogReader-Schnittstelle und Webroot-Leser für den Altbestand
+- model:          ContentItem, ContentVersion, Placement, Section, Collection, Catalog
+- manifest_v1:    verlustfreie Abbildung Klassenmanifest Schema 1 <-> Katalog
+- course_preview: Import des pfadbereinigten Kursraum-Exports
+- reader:         CatalogReader-Schnittstelle und Webroot-Leser für den Altbestand
 """
 
+from .course_preview import COURSE_PREVIEW_PRODUCER, COURSE_PREVIEW_SCHEMA, from_course_preview
 from .manifest_v1 import (
     conflicts_v1,
     datei_pfad,
@@ -31,6 +33,8 @@ from .reader import CatalogReader, WebrootCatalogReader, webroot_reader
 
 __all__ = [
     "CATALOG_SCHEMA",
+    "COURSE_PREVIEW_PRODUCER",
+    "COURSE_PREVIEW_SCHEMA",
     "Catalog",
     "CatalogReader",
     "Collection",
@@ -43,6 +47,7 @@ __all__ = [
     "WebrootCatalogReader",
     "conflicts_v1",
     "datei_pfad",
+    "from_course_preview",
     "from_manifest_v1",
     "item_fields_v1",
     "material_id_v1",

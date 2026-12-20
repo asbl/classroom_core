@@ -53,6 +53,16 @@ eindeutig ist. Der Pfad wird vorher auf den Pfad relativ zum Webroot normalisier
 relative, absolute und URL-Schreibweisen derselben Datei dieselbe ID ergeben. Nicht
 darstellbare Namen werden gehasht (`…:h-<sha256[:24]>`).
 
+### Kursraum-IDs beim Import
+
+Der Import `h5p-courses.preview/1` verwendet den Kurs-Slug als `CollectionId` und
+`<kurs>:<kapitel>:<aktivität>` als `PlacementId`. Eine H5P-Aktivität wird als
+`h5p:<kurs>:<aktivität>` geführt; ihre unveränderliche Version ist der vollständige
+Paket-SHA256. Bei einem anderen Player bleibt die vorhandene `ref` unverändert die
+Material-ID. Diese Referenz enthält keinen erfundenen Hash und folgt der aktuellen
+Version. Ein Kurs-Slug ist damit Teil der Identität; eine spätere Umbenennung braucht
+einen ausdrücklich gepflegten Alias, keine stille Neufassung.
+
 ## Struktur
 
 - **Inhalt und Version sind getrennt.** `ContentItem` trägt Identität und Fachangaben,
@@ -63,7 +73,9 @@ darstellbare Namen werden gehasht (`…:h-<sha256[:24]>`).
   `<datum>|<name>`). Abgleich mit `manifest_index` und den Lösungsschlüsseln auf dem
   veröffentlichten Bestand: alle 656 Index- und alle Lösungsschlüssel aufgelöst.
 - **Ein Abschnittskonzept** für Stunden (Bereiche `material`, `uebungen`, `foerder`) und
-  Kurse (Kapitel mit Termin, optional, ausgeblendet).
+  Kurse (Kapitel mit Termin, optional, ausgeblendet). Erzeugerbezogene Kapitelangaben
+  stehen in `Section.props`; nicht darstellbare Angaben werden bei der Schema-1-Projektion
+  abgelehnt statt verworfen. H5P-Pakete haben eine eigene Dateirole `h5p`.
 - **Tief unveränderlich**, damit ein zwischengespeicherter Katalog geteilt werden kann.
 - **Altformat gekapselt:** Nur für die Rückübersetzung nötige Angaben stehen in
   `Catalog.legacy_v1`, dessen Aufbau ausschließlich `manifest_v1.py` kennt. Bei Apps
@@ -107,7 +119,14 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
    Katalogleser öffnet und Layout-Muster nur in `schema_v1.py` stehen. Noch offen: Die
    Konsumenten arbeiten weiter mit Schema-1-Dicts statt mit dem Modell; die Paketprüfung
    `publish.qualitaet` (PDF-Seiten, App-Marker) bleibt bis zum Release-Endpunkt in online-material.
-3. Kursraum-Import in den Katalog (Collection-Typ `course`).
+3. Kursraum-Import in den Katalog (Collection-Typ `course`). Umgesetzt als
+   `h5p_courses.catalog_export.export_course_preview()` und
+   `classroom_core.catalog.from_course_preview()`: Der vorhandene `preview_course()`-Plan
+   wird als `h5p-courses.preview/1` ohne absolute Pfade exportiert und strikt auf das
+   Katalogmodell abgebildet. Tests decken H5P- und externe Aktivitäten, Kapitelflags,
+   Paket-Hashes, Mehrfachverwendung externer Referenzen, JSON-Roundtrip und Fehlerfälle ab.
+   Noch offen: Release-Leser/-Endpunkt mit Byteprüfung gegen den Erzeuger-Hash,
+   historische Kursversionen und die Übernahme der Kursraum-Laufzeit sowie ihrer Lerndaten.
 4. Release-Endpunkt in Classroom, Pilotklasse und Pilotkurs.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).
 6. View-Bindung der Domains, Rückbau der Altpfade.

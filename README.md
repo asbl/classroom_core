@@ -60,6 +60,23 @@ geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
 lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.
 Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests.
 
+## Inhaltskatalog `classroom.catalog/1`
+
+Classroom ist die einzige schreibende Instanz für Inhalte; Material und Kurse werden
+Ansichten darauf ([ADR 0001](docs/adr/0001-classroom-als-inhaltsautoritaet.md)).
+[catalog/](src/classroom_core/catalog/) beschreibt Inhalte formatunabhängig:
+
+- `ContentItem` mit stabiler Material-ID (`lernapp:<datei>`, `doc:<klasse>:<name>`,
+  `foerder:<klasse>:<id>`, `extern:h-…`), Dateien nach Rolle, Player und Version
+- `Collection` (Stunde, später Kurs) mit geordneten `Placement`-Einsätzen
+- `Catalog` je Bereich; `find_collections` löst Kennung, frühere Kennung oder Datum auf
+
+Klassenmanifeste Schema 1 werden verlustfrei abgebildet:
+`to_manifest_v1(from_manifest_v1(m, "klasse-05")) == m`. Weichen Einsätze desselben
+Inhalts in ihren Metadaten ab, meldet `Catalog.conflicts()` sie. Lesen über
+`WebrootCatalogReader(webroot).catalog("klasse-05")`; neue Konsumenten verwenden die
+`CatalogReader`-Schnittstelle statt `manifest.json`.
+
 ## Paketstruktur `classroom_core.player`
 
 - [player/contract.py](src/classroom_core/player/contract.py) — reiner Vertrag (Material, Launch, Event, accept_event, start_player)

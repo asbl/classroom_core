@@ -16,6 +16,7 @@ from classroom_core.catalog import (
     datei_pfad,
     from_manifest_v1,
     material_id_v1,
+    normalize_paths_for_release,
     placement_v1,
     to_manifest_v1,
     webroot_reader,
@@ -84,6 +85,21 @@ def gleich(a, b):
 def test_schema1_verlustfrei():
     _, projektion = roundtrip(MANIFEST)
     assert gleich(projektion, MANIFEST)
+
+
+def test_release_pfadnormalisierung_ist_umkehrbar_und_idempotent():
+    original = copy.deepcopy(MANIFEST)
+    katalog = from_manifest_v1(original, "klasse-05")
+    normalisiert = normalize_paths_for_release(katalog)
+    assert normalisiert != katalog
+    assert to_manifest_v1(normalisiert) == original
+    assert normalize_paths_for_release(normalisiert) == normalisiert
+    for item in normalisiert.items.values():
+        for version in item.versions:
+            for datei in version.files:
+                assert not datei.href.startswith("/") and "://" not in datei.href
+            if version.entry is not None:
+                assert not version.entry.startswith("/") and "://" not in version.entry
 
 
 def test_stundenkennungen_bleiben_gleich():

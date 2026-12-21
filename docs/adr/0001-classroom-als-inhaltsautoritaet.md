@@ -84,6 +84,12 @@ Aktivitäts-IDs bleibt für Release-Leser und Laufzeit ausdrücklich zu entschei
   `Catalog.legacy_v1`, dessen Aufbau ausschließlich `manifest_v1.py` kennt. Bei Apps
   beschreiben `app_titel`, `thumb` und `titel` die Variante (Modus/Stufe) und gehören zum
   Einsatz; weichen Inhaltsangaben desselben Inhalts ab, meldet `conflicts_v1()` das.
+- **Release-Pfade und Hash-Semantik bleiben rückübersetzbar.** `normalize_paths_for_release()`
+  kanonisiert Dateiverweise; `legacy_v1.source_paths` hält die Schema-1-Originale je Version fest.
+  Regulär prüft `sha256` den Artefakt-Hash, ohne Startdatei bei gesetztem Hash nur genau eine
+  hash-passende Datei. Markierte Legacy-Lernapps verwenden abweichend den tatsächlichen HTML-Hash-Präfix aus
+  `v`/`revision`, weil ihr Schema-1-`sha256` ein Erzeuger-Hash sein kann. Diese Ausnahme gilt
+  nicht für kanonische neue Releases.
 - **Sichtbarkeit** ist Teil des Inhalts (`public`/`teacher`). Schema-1-Manifeste sind
   öffentlich ausgeliefert, ihr Inhalt ist daher `public`; zeitgesteuerte Lösungsfreigaben
   wendet die View zur Laufzeit an.
@@ -146,8 +152,11 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
    ein separater Sicherungsweg. Neun Tests decken Roundtrip, History, Manipulationsfälle und
    einen provisionierten Testinstanz-Piloten mit HTTP-Publish vor und nach dem Restore ab.
    Synthetische Klassen- und Kursdaten behalten dabei Manifeste beziehungsweise Katalogwerte
-   und Artefaktbytes. Noch offen: die timer- oder server-seitige Backup-Einbindung, Golden
-   Master der echten Kursansicht sowie Pilotklasse und Pilotkurs mit dem echten Produktivbestand.
+   und Artefaktbytes. Read-only-Piloten mit dem echten Produktivbestand bestätigen `klasse-12`
+   vollständig (Schema-1-Roundtrip, 32 Artefakte, HTTP, Reader, Backup/Restore) und das echte
+   Kapitel `016-abstrakte-klassen` mit sechs H5P-Paketen ebenso. Ein vollständiger Kurs bleibt
+   wegen des 256-MiB-Uploadlimits offen; ebenso die timer-/server-seitige Backup-Einbindung und
+   der Golden Master der vollständigen echten Kursansicht. Am Server wurden keine Daten verändert.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).
 6. View-Bindung der Domains, Rückbau der Altpfade.
 

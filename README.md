@@ -111,6 +111,16 @@ Republish und Rollback nur über diesen Status sind enthalten. `ReleaseCatalogRe
 dieselbe Leser-Schnittstelle wie der Webroot-Leser und prüft bei jedem neuen Status auch die
 Artefakt-Hashes. Kurse haben keine Schema-1-Projektion (`manifest_v1()` liefert `None`).
 
+Für Schema-1-Releases normalisiert der Erzeuger mit `normalize_paths_for_release()` alle
+Dateiverweise. `legacy_v1.source_paths` bewahrt je Version die ursprünglichen Pfade und die
+Hash-Semantik, sodass `to_manifest_v1()` weiterhin bytegleich projiziert und die Normalisierung
+idempotent ist. Regulär gilt `sha256`: Bei einer Startdatei muss ihr Artefakt-Hash dem
+`ContentVersion.sha256` entsprechen; ohne Startdatei muss bei gesetztem Hash genau eine Datei
+hash-passend sein.
+Ausschließlich für entsprechend markierte Legacy-Lernapps gilt `revision-prefix`: Schema 1 enthält
+dort in `v` den Präfix des tatsächlichen HTML-SHA-256, während `sha256` ein abweichender
+Erzeuger-Hash sein kann. Kanonische neue Releases ohne diese Markierung bleiben bei `sha256`.
+
 Nur bei `OM_PRODUCT=classroom` registriert [release.py](src/classroom_core/release.py)
 `PUT|POST /api/releases/{scope}` mit Bearer `PUBLISH_KEY` und Pflicht-Header
 `X-Release-Previous` (`-` oder bisherige Release-ID) sowie
@@ -134,9 +144,11 @@ python -m classroom_core.release_backup restore \
 Das Restore-Ziel `…/releases` darf noch nicht existieren. Datenbank und Releases müssen für eine
 echte Instanz gemeinsam aus demselben Wartungsfenster wiederhergestellt werden. Die Archive
 ersetzen nicht die separat geschützte Sicherung der Secrets. Sie können nicht öffentliche Inhalte
-enthalten und bleiben deshalb schutzbedürftig. Synthetische Klassen- und Kurs-Piloten auf einer provisionierten Testinstanz
-sind in `tests/test_release_backup.py` automatisiert; ein Pilot mit dem echten Produktivbestand
-bleibt ein separater Schritt.
+enthalten und bleiben deshalb schutzbedürftig. Synthetische Klassen- und Kurs-Piloten auf einer
+provisionierten Testinstanz sind in `tests/test_release_backup.py` automatisiert. Read-only-Piloten
+mit echten Bestandsdaten haben eine vollständige Klasse sowie ein Kurskapitel inklusive HTTP,
+Reader, Artefaktbytes und Backup/Restore bestätigt. Ein vollständiger Kurs überschreitet derzeit
+das 256-MiB-Uploadlimit; sein Golden Master und die timer-/server-seitige Integration bleiben offen.
 
 ## Paketstruktur `classroom_core.player`
 

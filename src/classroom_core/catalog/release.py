@@ -30,7 +30,7 @@ from pydantic import ValidationError
 
 from .course_preview import from_course_preview
 from .manifest_v1 import to_manifest_v1
-from .model import Catalog
+from .model import Catalog, thaw
 
 LOG = logging.getLogger(__name__)
 RELEASE_SCHEMA = "classroom.release/1"
@@ -210,6 +210,23 @@ def _catalog_json(catalog: Catalog) -> dict[str, Any]:
     return json.loads(catalog.model_dump_json(by_alias=True))
 
 
+def _hash_semantics(catalog: Catalog, material_id: str, version_id: str) -> str:
+    legacy = thaw(catalog.legacy_v1) if catalog.legacy_v1 else {}
+    source_paths = legacy.get("source_paths", {})
+    if not isinstance(source_paths, dict):
+        raise ReleaseValidationError("Ungültige Quellpfade im Katalog.")
+    if not source_paths:
+        return "sha256"
+    item = source_paths.get(material_id, {})
+    source = item.get(version_id, {}) if isinstance(item, dict) else None
+    if not isinstance(source, dict):
+        raise ReleaseValidationError("Ungültige Quellpfade im Katalog.")
+    semantics = source.get("artifact_hash", "sha256")
+    if not isinstance(semantics, str) or semantics not in {"sha256", "revision-prefix"}:
+        raise ReleaseValidationError("Unbekannte Hash-Semantik im Katalog.")
+    return semantics
+
+
 def _envelope(raw: Any, scope: str) -> _Envelope:
     scope = _scope(scope)
     obj = _object(raw, "Release")
@@ -243,15 +260,26 @@ def _envelope(raw: Any, scope: str) -> _Envelope:
                 if href != version.entry:
                     raise ReleaseValidationError("Player-Startdateien müssen kanonisch sein.")
                 required.add(href)
-            if version.sha256 is not None:
-                primary = version.entry
-                if primary is None and len(version.files) == 1:
-                    primary = version.files[0].href
-                if primary is None:
-                    raise ReleaseValidationError("sha256 ohne eindeutige Startdatei.")
-                primary = _href(primary, "Startdatei")
-                if primary not in artifacts or artifacts[primary].sha256 != version.sha256:
-                    raise ReleaseValidationError("ContentVersion.sha256 passt nicht zum Artefakt.")
+            semantics = _hash_semantics(catalog, item.material_id, version.version)
+            if semantics == "revision-prefix":
+                revision = version.revision
+                if (version.entry is None or not isinstance(revision, str)
+                        or not re.fullmatch(r"[a-f0-9]{8,64}", revision)):
+                    raise ReleaseValidationError("App-Revision ist nicht als Hash-Präfix verwendbar.")
+                primary = _href(version.entry, "Startdatei")
+                if primary not in artifacts or not artifacts[primary].sha256.startswith(revision):
+                    raise ReleaseValidationError("App-Revision passt nicht zum Artefakt.")
+            elif version.sha256 is not None:
+                if version.entry is not None:
+                    primary = _href(version.entry, "Startdatei")
+                    if primary not in artifacts or artifacts[primary].sha256 != version.sha256:
+                        raise ReleaseValidationError("ContentVersion.sha256 passt nicht zum Artefakt.")
+                else:
+                    matches = [file.href for file in version.files
+                               if file.href in artifacts
+                               and artifacts[file.href].sha256 == version.sha256]
+                    if len(matches) != 1:
+                        raise ReleaseValidationError("sha256 ohne eindeutige hash-passende Datei.")
     if set(artifacts) != required:
         missing = sorted(required - set(artifacts))
         extra = sorted(set(artifacts) - required)

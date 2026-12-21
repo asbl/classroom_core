@@ -15,7 +15,13 @@ from fastapi.testclient import TestClient
 
 import classroom_core.catalog.release as release_module
 import classroom_core.release as release_http
-from classroom_core.catalog import Catalog, from_course_preview, from_manifest_v1
+from classroom_core.catalog import (
+    Catalog,
+    from_course_preview,
+    from_manifest_v1,
+    normalize_paths_for_release,
+    to_manifest_v1,
+)
 from classroom_core.config import Settings
 from classroom_core.routes import register_learning_routes
 from classroom_core.catalog.release import (
@@ -185,6 +191,104 @@ def test_canonical_release_json_und_schema1_leser(tmp_path):
                [("files/pdf/blatt.pdf", b"pdf-inhalt")])
     again = store.publish("klasse-05", tmp_path / "reordered.zip", expected=published["release_id"])
     assert again["created"] is False and again["release_id"] == published["release_id"]
+
+
+def test_sha256_bei_mehrdateien_nur_eindeutig(tmp_path):
+    def write_archive(path, scope, pdf, thumb, hash_value=None):
+        digest = hash_value or hashlib.sha256(pdf).hexdigest()
+        catalog = Catalog.model_validate({
+            "scope": scope,
+            "items": {
+                "doc:test": {
+                    "material_id": "doc:test",
+                    "category": "material",
+                    "versions": [{
+                        "version": "v1",
+                        "sha256": digest,
+                        "files": [
+                            {"role": "pdf", "href": "pdf/test.pdf"},
+                            {"role": "thumb", "href": "thumb/test.jpg"},
+                        ],
+                    }],
+                },
+            },
+        })
+        raw = {
+            "schema": "classroom.release/1",
+            "scope": scope,
+            "catalog": json.loads(catalog.model_dump_json(by_alias=True)),
+            "artifacts": {
+                "pdf/test.pdf": {"sha256": hashlib.sha256(pdf).hexdigest(), "bytes": len(pdf)},
+                "thumb/test.jpg": {"sha256": hashlib.sha256(thumb).hexdigest(), "bytes": len(thumb)},
+            },
+        }
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("release.json", json.dumps(raw))
+            archive.writestr("files/pdf/test.pdf", pdf)
+            archive.writestr("files/thumb/test.jpg", thumb)
+        return path
+
+    store = ReleaseStore(tmp_path / "releases")
+    unique = write_archive(tmp_path / "unique.zip", "klasse-05", b"pdf", b"thumb")
+    store.publish("klasse-05", unique, expected="-")
+    assert store.read_release("klasse-05") is not None
+
+    missing = write_archive(tmp_path / "missing.zip", "klasse-06", b"pdf", b"thumb", "0" * 64)
+    with pytest.raises(ReleaseValidationError, match="eindeutige hash-passende Datei"):
+        store.publish("klasse-06", missing, expected="-")
+    ambiguous = write_archive(tmp_path / "ambiguous.zip", "klasse-07", b"gleich", b"gleich")
+    with pytest.raises(ReleaseValidationError, match="eindeutige hash-passende Datei"):
+        store.publish("klasse-07", ambiguous, expected="-")
+
+
+def test_legacy_app_prueft_html_revision_statt_erzeuger_hash(tmp_path):
+    def write_app(path, scope, revision_data, artifact_data, semantics=None):
+        revision = hashlib.sha256(revision_data).hexdigest()[:16]
+        manifest = {
+            "schema": 1,
+            "klasse": scope,
+            "stunden": [{
+                "id": "std-app",
+                "uebungen": [{
+                    "set": "s1",
+                    "url": f"/{scope}/apps/m5_mal.html?set=s1",
+                    "app": "m5_mal.html",
+                    "v": revision,
+                    "sha256": "cd" * 32,
+                }],
+            }],
+        }
+        catalog = normalize_paths_for_release(from_manifest_v1(manifest, scope))
+        assert to_manifest_v1(catalog) == manifest
+        item = next(iter(catalog.items.values()))
+        version = item.versions[0]
+        artifact = {"sha256": hashlib.sha256(artifact_data).hexdigest(), "bytes": len(artifact_data)}
+        catalog_raw = json.loads(catalog.model_dump_json(by_alias=True))
+        if semantics is not None:
+            catalog_raw["legacy_v1"]["source_paths"][item.material_id][version.version]["artifact_hash"] = semantics
+        raw = {
+            "schema": "classroom.release/1",
+            "scope": scope,
+            "catalog": catalog_raw,
+            "artifacts": {version.entry: artifact},
+        }
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("release.json", json.dumps(raw))
+            archive.writestr(f"files/{version.entry}", artifact_data)
+        return path, manifest
+
+    store = ReleaseStore(tmp_path / "releases")
+    valid, manifest = write_app(tmp_path / "app.zip", "klasse-05", b"app-v1", b"app-v1")
+    store.publish("klasse-05", valid, expected="-")
+    assert ReleaseCatalogReader(store).manifest_v1("klasse-05") == manifest
+
+    manipulated, _ = write_app(tmp_path / "manipulated.zip", "klasse-06", b"app-v1", b"manipuliert")
+    with pytest.raises(ReleaseValidationError, match="App-Revision passt nicht zum Artefakt"):
+        store.publish("klasse-06", manipulated, expected="-")
+
+    invalid, _ = write_app(tmp_path / "invalid-semantics.zip", "klasse-07", b"app-v1", b"app-v1", [])
+    with pytest.raises(ReleaseValidationError, match="Unbekannte Hash-Semantik"):
+        store.publish("klasse-07", invalid, expected="-")
 
 
 def test_hash_und_bytegroesse_aktivieren_nichts(tmp_path):

@@ -258,6 +258,61 @@ def from_manifest_v1(manifest: Any, scope: str) -> Catalog:
                    legacy_v1={"derived_ids": aufbau.derived, "overrides": aufbau.overrides})
 
 
+def normalize_paths_for_release(catalog: Catalog) -> Catalog:
+    """Normalisiert Dateipfade und bewahrt die Schema-1-Quellpfade in `legacy_v1`.
+
+    Die kanonischen Pfade werden für Release-Artefakte verwendet. `to_manifest_v1`
+    setzt über `source_paths` wieder die ursprünglichen Dateiverweise ein, sodass
+    die Schema-1-Projektion unverändert bleibt. Mehrfaches Anwenden ist idempotent.
+    """
+    raw = json.loads(catalog.model_dump_json(by_alias=True))
+    legacy = thaw(catalog.legacy_v1) if catalog.legacy_v1 else {}
+    previous = legacy.get("source_paths", {})
+    if not isinstance(previous, dict):
+        raise ValueError("Ungültige Quellpfade in legacy_v1.")
+    source_paths: dict[str, Any] = {}
+    for material_id, item in raw["items"].items():
+        previous_item = previous.get(material_id, {})
+        if not isinstance(previous_item, dict):
+            raise ValueError("Ungültige Quellpfade in legacy_v1.")
+        for version in item["versions"]:
+            existing = previous_item.get(version["version"])
+            if existing is not None and not isinstance(existing, dict):
+                raise ValueError("Ungültige Quellpfade in legacy_v1.")
+            normalized_before = bool(existing) and "files" in existing and "entry" in existing
+            original = existing.get("files", {}) if normalized_before else {}
+            if not isinstance(original, dict):
+                raise ValueError("Ungültige Quellpfade in legacy_v1.")
+            files: dict[str, str] = {}
+            for file in version["files"]:
+                role = file["role"]
+                files[role] = original.get(role, file["href"])
+                if not normalized_before:
+                    file["href"] = datei_pfad(file["href"], catalog.scope)
+            entry = existing.get("entry") if normalized_before else version["entry"]
+            if version["entry"] is not None and not normalized_before:
+                version["entry"] = datei_pfad(version["entry"], catalog.scope)
+            if normalized_before:
+                artifact_hash = existing.get("artifact_hash", "sha256")
+                if entry is not None and not isinstance(entry, str):
+                    raise ValueError("Ungültiger Einstieg in legacy_v1.source_paths.")
+                if not isinstance(artifact_hash, str) or artifact_hash not in {"sha256", "revision-prefix"}:
+                    raise ValueError("Ungültige Hash-Semantik in legacy_v1.source_paths.")
+            else:
+                artifact_hash = ("revision-prefix"
+                                 if item.get("player") == "lernapp" and version["entry"] is not None
+                                 and version.get("revision") else "sha256")
+            source_paths.setdefault(material_id, {})[version["version"]] = {
+                "files": files,
+                "entry": entry,
+                "artifact_hash": artifact_hash,
+            }
+    if source_paths or "source_paths" in legacy:
+        legacy["source_paths"] = source_paths
+        raw["legacy_v1"] = legacy
+    return Catalog.model_validate(raw)
+
+
 # --- Rückübersetzung ---------------------------------------------------------------------
 
 def _legacy(catalog: Catalog) -> dict:
@@ -282,9 +337,16 @@ def item_fields_v1(item: ContentItem, slot: str) -> dict:
     return _zusammen(thaw(item.props), kanonisch)
 
 
-def version_fields_v1(version: ContentVersion) -> dict:
+def version_fields_v1(version: ContentVersion, *, source_files: dict | None = None) -> dict:
     """Standangaben einer Version im Schema-1-Format."""
-    kanonisch = {datei.role: datei.href for datei in version.files}
+    dateien = {datei.role: datei.href for datei in version.files}
+    if source_files is not None:
+        if (not isinstance(source_files, dict) or set(source_files) != set(dateien)
+                or not all(isinstance(role, str) and isinstance(href, str)
+                           for role, href in source_files.items())):
+            raise ValueError("Quellpfade passen nicht zur Version.")
+        dateien = {role: source_files[role] for role in dateien}
+    kanonisch = dict(dateien)
     if version.revision is not None:
         kanonisch["v"] = version.revision
     if version.sha256 is not None:
@@ -294,9 +356,21 @@ def version_fields_v1(version: ContentVersion) -> dict:
 
 def placement_v1(catalog: Catalog, slot: str, placement: Placement) -> dict:
     """Ein Einsatz als Schema-1-Eintrag."""
-    override = _legacy(catalog).get("overrides", {}).get(placement.placement_id)
+    legacy = _legacy(catalog)
+    override = legacy.get("overrides", {}).get(placement.placement_id)
     inhalt = override if override is not None else item_fields_v1(catalog.items[placement.material_id], slot)
-    return _zusammen(inhalt, version_fields_v1(catalog.version_of(placement)), thaw(placement.attrs))
+    version = catalog.version_of(placement)
+    source_paths = legacy.get("source_paths", {})
+    if not isinstance(source_paths, dict):
+        raise ValueError("Ungültige Quellpfade in legacy_v1.")
+    source_item = source_paths.get(placement.material_id, {})
+    if not isinstance(source_item, dict):
+        raise ValueError("Ungültige Quellpfade in legacy_v1.")
+    source = source_item.get(version.version, {})
+    if not isinstance(source, dict):
+        raise ValueError("Ungültige Quellpfade in legacy_v1.")
+    return _zusammen(inhalt, version_fields_v1(version, source_files=source.get("files")),
+                     thaw(placement.attrs))
 
 
 def to_manifest_v1(catalog: Catalog) -> dict:

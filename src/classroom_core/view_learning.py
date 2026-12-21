@@ -1,6 +1,7 @@
 """Lernzugriff ausschließlich auf ausgewählte Einsätze eines Material-Releases."""
 
 import hashlib
+import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .catalog.manifest_v1 import display_item_for_placement, placement_v1
@@ -42,13 +43,28 @@ def _target(catalog, ref):
     return href, "", ""
 
 
+def _group_key(value):
+    value = (value or "").strip().casefold()
+    match = re.fullmatch(r"0*([0-9]+)(.*)", value)
+    return f"{int(match[1])}{match[2]}" if match else value
+
+
+def group_matches(lesson_group, code_group):
+    """Vergleicht Gruppen ohne Großschreibung/Nullen; erlaubt nur Untergruppen des Codes."""
+    lesson = _group_key(lesson_group)
+    if not lesson:
+        return True
+    code = _group_key(code_group)
+    return code == lesson or code.startswith(lesson + "-")
+
+
 def learning_content(root, view, group, token=None, operation=None):
     """Erneut gegen die aktuelle Auswahl prüfen, auch bei direkten Dateiabrufen."""
     _, directory, _, selected, outline, images, envelope = _selection(
         root, view.scope, "material", view.selected_release, True)
     actions, targets = {}, {}
     for ref in envelope.catalog.placement_refs():
-        if ref.section.hidden or (ref.collection.group and ref.collection.group != group):
+        if ref.section.hidden or not group_matches(ref.collection.group, group):
             continue
         item = envelope.catalog.items[ref.placement.material_id]
         if item.visibility != "public" or item.kind == "loesung":

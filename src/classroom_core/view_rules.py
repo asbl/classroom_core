@@ -67,8 +67,8 @@ def choices(outline):
     return options, keys
 
 
-def apply_rules(outline, rules, *, actions=None):
-    """Ausnahmen gelten pro Einsatz. Keine privaten Schlüssel in der Ausgabe."""
+def apply_rules(outline, rules, *, actions=None, extras=None):
+    """Ausnahmen gelten pro Einsatz. Zusatzdaten erst nach der Auswahl anhängen."""
     result = []
     for lesson in outline:
         selected = set()
@@ -89,6 +89,8 @@ def apply_rules(outline, rules, *, actions=None):
                 key = copy.pop("key")
                 if actions is not None and key in actions:
                     copy["action"] = actions[key]
+                if extras is not None and key in extras:
+                    copy.update(extras[key])
                 if copy.get("sheet") not in sheets:
                     copy.pop("sheet", None)
                 visible.append(copy)

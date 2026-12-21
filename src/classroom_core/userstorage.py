@@ -63,15 +63,17 @@ async def get_storage(request: Request, settings: Settings, db: sqlite3.Connecti
     return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
 
-def _bogen_speichern(settings: Settings, db: sqlite3.Connection, who: dict, body: dict) -> JSONResponse:
-    klasse, wahl = who["klasse"], body["bogen"]
-    alt, neu = body.get("vorher"), body.get("value")
-    if (not isinstance(wahl, str) or not wahl or not gueltige_werte(alt) or not gueltige_werte(neu)):
-        return JSONResponse({"detail": "Ungültige Einschätzung."}, status_code=400)
-    manifest = classroom_reader(settings, required=True).manifest_v1(klasse)
-    bogen = finde_bogen(manifest, wahl)
+class DiagnoseError(ValueError):
+    def __init__(self, message, status=409):
+        super().__init__(message)
+        self.status = status
+
+
+def save_diagnosis(db: sqlite3.Connection, who: dict, bogen: dict | None, alt: dict, neu: dict) -> dict:
+    """Einen bereits autorisierten Bogen gegen den zuletzt gelesenen Stand speichern."""
+    klasse = who["klasse"]
     if not bogen or neu.keys() - {item["nr"] for item in bogen["items"]}:
-        return JSONResponse({"detail": "Der Bogen wurde geändert. Bitte neu laden."}, status_code=409)
+        raise DiagnoseError("Der Bogen wurde geändert. Bitte neu laden.")
     key = bogen_key(klasse, bogen)
     db.execute("BEGIN IMMEDIATE")
     with db:
@@ -81,19 +83,32 @@ def _bogen_speichern(settings: Settings, db: sqlite3.Connection, who: dict, body
         except ValueError:
             gespeichert = None
         if not isinstance(gespeichert, dict):
-            return JSONResponse({"detail": "Die gespeicherte Diagnose konnte nicht gelesen werden."}, status_code=409)
+            raise DiagnoseError("Die gespeicherte Diagnose konnte nicht gelesen werden.")
         aktuell, erst = bogen_werte(gespeichert, klasse, bogen)
         if (aktuell or {}) != alt:
-            return JSONResponse({"detail": "Dieser Bogen wurde inzwischen geändert. Bitte neu laden."}, status_code=409)
+            raise DiagnoseError("Dieser Bogen wurde inzwischen geändert. Bitte neu laden.")
         gespeichert[key] = neu
         gespeichert[BOGENWEISE] = True
         if erst or (alt and alt != neu):
             erst = gespeichert[key + "|erst"] = erst or alt
         raw = json.dumps(gespeichert, ensure_ascii=False)
         if len(raw.encode()) > MAX_DIAGNOSE_BYTES:
-            return JSONResponse({"detail": "Diagnosespeicher voll."}, status_code=400)
+            raise DiagnoseError("Diagnosespeicher voll.", 400)
         _speichern(db, who["id"], "diagnose", raw)
-    return JSONResponse({"ok": True, "key": "diagnose", "value": neu, "erst": erst})
+    return {"value": neu, "erst": erst}
+
+
+def _bogen_speichern(settings: Settings, db: sqlite3.Connection, who: dict, body: dict) -> JSONResponse:
+    klasse, wahl = who["klasse"], body["bogen"]
+    alt, neu = body.get("vorher"), body.get("value")
+    if (not isinstance(wahl, str) or not wahl or not gueltige_werte(alt) or not gueltige_werte(neu)):
+        return JSONResponse({"detail": "Ungültige Einschätzung."}, status_code=400)
+    manifest = classroom_reader(settings, required=True).manifest_v1(klasse)
+    try:
+        result = save_diagnosis(db, who, finde_bogen(manifest, wahl), alt, neu)
+    except DiagnoseError as error:
+        return JSONResponse({"detail": str(error)}, status_code=error.status)
+    return JSONResponse({"ok": True, "key": "diagnose", **result})
 
 
 def _speichern(db: sqlite3.Connection, code_id: int, key: str, raw: str) -> None:
@@ -176,6 +191,11 @@ async def put_storage(request: Request, settings: Settings, db: sqlite3.Connecti
 
 def view_done(db, code_id):
     value = _bisheriger_wert(db, code_id, "done")
+    return value if isinstance(value, dict) else {}
+
+
+def view_diagnose(db, code_id):
+    value = _bisheriger_wert(db, code_id, "diagnose")
     return value if isinstance(value, dict) else {}
 
 

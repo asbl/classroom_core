@@ -31,7 +31,7 @@ def public_outline(catalog: Catalog) -> list[dict[str, Any]]:
     return _outline(catalog)
 
 
-def _outline(catalog: Catalog, thumbnail=None, *, editable=False) -> list[dict[str, Any]]:
+def _outline(catalog: Catalog, thumbnail=None, *, editable=False, learning=False) -> list[dict[str, Any]]:
     collections: list[dict[str, Any]] = []
     for collection in catalog.collections:
         sections: list[dict[str, Any]] = []
@@ -89,6 +89,12 @@ def _outline(catalog: Catalog, thumbnail=None, *, editable=False) -> list[dict[s
             daten["date"] = collection.date
         if collection.topic:
             daten["topic"] = collection.topic
+        if learning and collection.kind == "lesson":
+            legacy = catalog.legacy_v1 if isinstance(catalog.legacy_v1, Mapping) else {}
+            derived = legacy.get("derived_ids", ())
+            daten["refs"] = list(collection.refs())
+            daten["event"] = (collection.date if collection.collection_id in derived and collection.date
+                              else collection.collection_id)
         collections.append(daten)
     return collections
 

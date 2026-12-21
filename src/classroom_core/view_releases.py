@@ -14,7 +14,7 @@ from .catalog.release import (ReleaseStore, ReleaseNotFoundError, ReleaseValidat
 
 
 @lru_cache(maxsize=16)
-def _projection(scope, metadata, preview=False):
+def _projection(scope, metadata, preview=False, learning=False):
     envelope = _envelope(_json_bytes(metadata, "release.json"), scope)
     if envelope.metadata != metadata:
         raise ReleaseStateError("Release-Metadaten sind nicht kanonisch.")
@@ -41,11 +41,11 @@ def _projection(scope, metadata, preview=False):
             return token
         return None
 
-    outline = _outline(envelope.catalog, thumbnail if preview else None, editable=True)
+    outline = _outline(envelope.catalog, thumbnail if preview else None, editable=True, learning=learning)
     return kind, outline, images, envelope
 
 
-def _selection(root, scope, kind, release_id, preview):
+def _selection(root, scope, kind, release_id, preview, learning=False):
     store = ReleaseStore(root)
     directory = store._directory(scope)
     state = store._read_state(directory, scope)
@@ -54,7 +54,7 @@ def _selection(root, scope, kind, release_id, preview):
     selected = state.current if release_id is None else release_id
     if selected not in state.history:
         raise ReleaseNotFoundError("Release wurde nicht gefunden.")
-    actual, outline, images, envelope = _projection(scope, store._metadata(directory, selected), preview)
+    actual, outline, images, envelope = _projection(scope, store._metadata(directory, selected), preview, learning)
     if actual != kind:
         raise ReleaseValidationError("Ein Material-Scope braucht ausschließlich Stunden." if kind == "material"
                                      else "Ein Kurs-Scope braucht genau einen Kurs.")

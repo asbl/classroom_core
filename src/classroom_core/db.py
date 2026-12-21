@@ -409,8 +409,16 @@ def _migration_10(db: sqlite3.Connection) -> None:
     db.execute("CREATE INDEX idx_classroom_views_owner ON classroom_views(lehrer_id, kind)")
 
 
+def _migration_11(db: sqlite3.Connection) -> None:
+    columns = _spalten(db, "classroom_views")
+    if "rules" not in columns:
+        db.execute("ALTER TABLE classroom_views ADD COLUMN rules TEXT NOT NULL DEFAULT '{}'")
+    if "follow_release" not in columns:
+        db.execute("ALTER TABLE classroom_views ADD COLUMN follow_release INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
-              _migration_7, _migration_8, _migration_9, _migration_10)
+              _migration_7, _migration_8, _migration_9, _migration_10, _migration_11)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

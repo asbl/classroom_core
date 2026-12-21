@@ -172,3 +172,21 @@ async def put_storage(request: Request, settings: Settings, db: sqlite3.Connecti
                 return JSONResponse({"detail": "Fortschrittsspeicher voll."}, status_code=400)
         _speichern(db, who["id"], key, raw)
     return JSONResponse({"ok": True, "key": key})
+
+
+def view_done(db, code_id):
+    value = _bisheriger_wert(db, code_id, "done")
+    return value if isinstance(value, dict) else {}
+
+
+def save_view_result(db, code_id, key, result):
+    """Einen Einsatz ergänzen, ohne alte oder parallele Ergebnisse zu überschreiben."""
+    db.execute("BEGIN IMMEDIATE")
+    with db:
+        previous = view_done(db, code_id)
+        merged = _done_verbinden(previous, {**previous, key: result})
+        raw = json.dumps(merged, ensure_ascii=False, allow_nan=False)
+        if len(raw.encode()) > MAX_DONE_BYTES:
+            raise ValueError("Fortschrittsspeicher voll.")
+        _speichern(db, code_id, "done", raw)
+        return merged[key]

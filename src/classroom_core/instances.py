@@ -46,7 +46,8 @@ def check_instance(settings: Settings) -> None:
         rows = database.execute('SELECT product, material_key FROM instance_info').fetchall()
         if len(rows) != 1 or rows[0][0] != settings.product:
             raise RuntimeError('Falsche Produktdatenbank')
-        if settings.product == 'material' and not hmac.compare_digest(rows[0][1], key_check(settings)):
+        if (settings.product == 'material' or rows[0][1] is not None) and not hmac.compare_digest(
+                rows[0][1] or '', key_check(settings)):
             raise RuntimeError('Material-Schlüssel stimmen nicht mit der Migration überein')
 
 
@@ -56,10 +57,12 @@ def verify(database):
         raise RuntimeError('Datenbankprüfung fehlgeschlagen')
 
 
-def copy_rows(database, product, snapshot):
+def copy_rows(database, product, snapshot, *, include_settings=True):
     database.execute('ATTACH DATABASE ? AS alt', (str(snapshot),))
     tables = MATERIAL if product == 'material' else CLASSROOM
-    for table in (*tables, 'teacher_settings'):
+    if include_settings:
+        tables = (*tables, 'teacher_settings')
+    for table in tables:
         # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
         columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
         old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]

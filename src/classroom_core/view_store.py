@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .view_rules import ViewRules
 from .catalog.release import RELEASE_ID_RE, SCOPE_RE
 
 MAX_VIEW_NAME = 120
 KINDS = frozenset({"material", "course"})
-_FELDER = "id, lehrer_id, kind, name, scope, release_id, created, updated, public_id, revision"
+_FELDER = "id, lehrer_id, kind, name, scope, release_id, created, updated, public_id, revision, rules, follow_release"
 
 
 class ViewError(ValueError):
@@ -30,6 +31,12 @@ class ClassroomView:
     updated: str
     public_id: str | None
     revision: int
+    rules: ViewRules = ViewRules()
+    follow_release: bool = False
+
+    @property
+    def selected_release(self):
+        return None if self.follow_release else self.release_id
 
 
 def _jetzt() -> str:
@@ -64,7 +71,7 @@ def _release(value: str) -> str:
 
 
 def _view(row: tuple | None) -> ClassroomView | None:
-    return ClassroomView(*row) if row is not None else None
+    return ClassroomView(*row[:-2], ViewRules.model_validate_json(row[-2]), bool(row[-1])) if row else None
 
 
 def create_view(db: sqlite3.Connection, *, owner_id: int, kind: str, name: str, scope: str,
@@ -109,7 +116,7 @@ def list_views(db: sqlite3.Connection, *, owner_id: int, kind: str) -> list[Clas
         f"SELECT {_FELDER} FROM classroom_views WHERE lehrer_id=? AND kind=? ORDER BY name, id",
         (owner_id, kind),
     ).fetchall()
-    return [ClassroomView(*row) for row in rows]
+    return [_view(row) for row in rows]
 
 
 def _can_manage(db, view_id, owner_id):
@@ -132,14 +139,14 @@ def rename_view(db: sqlite3.Connection, *, view_id: int, owner_id: int, revision
 
 
 def set_view_release(db: sqlite3.Connection, *, view_id: int, owner_id: int,
-                     revision: int, release_id: str) -> ClassroomView | None:
+                     revision: int, release_id: str, follow: bool = False) -> ClassroomView | None:
     release_id = _release(release_id)
     if not _can_manage(db, view_id, owner_id):
         return None
     with db:
         cursor = db.execute(
-            "UPDATE classroom_views SET release_id=?, updated=?, revision=revision+1 WHERE id=? AND lehrer_id=? AND revision=?",
-            (release_id, _jetzt(), view_id, owner_id, revision),
+            "UPDATE classroom_views SET release_id=?, follow_release=?, updated=?, revision=revision+1 WHERE id=? AND lehrer_id=? AND revision=?",
+            (release_id, follow, _jetzt(), view_id, owner_id, revision),
         )
     if not cursor.rowcount:
         return None
@@ -212,3 +219,13 @@ def public_view(db, kind, public_id):
     if view and permitted(db, view.owner_id, kind, view.scope, "publish"):
         return view
     return None
+
+
+def save_rules(db, view: ClassroomView, rules: ViewRules) -> bool:
+    if view.kind != "material" or not permitted(db, view.owner_id, view.kind, view.scope, "manage"):
+        return False
+    with db:
+        cursor = db.execute("""UPDATE classroom_views SET rules=?, updated=?, revision=revision+1
+            WHERE id=? AND lehrer_id=? AND kind='material' AND revision=?""",
+            (rules.model_dump_json(), _jetzt(), view.id, view.owner_id, view.revision))
+    return cursor.rowcount == 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from typing import Any
 
@@ -30,7 +31,7 @@ def public_outline(catalog: Catalog) -> list[dict[str, Any]]:
     return _outline(catalog)
 
 
-def _outline(catalog: Catalog, thumbnail=None) -> list[dict[str, Any]]:
+def _outline(catalog: Catalog, thumbnail=None, *, editable=False) -> list[dict[str, Any]]:
     collections: list[dict[str, Any]] = []
     for collection in catalog.collections:
         sections: list[dict[str, Any]] = []
@@ -48,6 +49,8 @@ def _outline(catalog: Catalog, thumbnail=None) -> list[dict[str, Any]]:
                     "title": _titel(item, placement),
                     "kind": item.kind or item.category,
                 }
+                if editable:
+                    entry["key"] = hashlib.sha256(placement.placement_id.encode()).hexdigest()
                 # Nur die Anzeigekategorie übernehmen, keine Rollen oder Quellen exportieren.
                 if collection.kind == "lesson":
                     if item.category == "exercise":

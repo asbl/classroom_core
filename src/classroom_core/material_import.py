@@ -26,9 +26,14 @@ def _snapshot(path, target):
 
 
 def _rekey(db, source, target, confirmed):
-    verified = unsealed = 0
-    for ident, digest, encrypted in db.execute("SELECT id, hash, lti_code_enc FROM codes").fetchall():
+    verified = unsealed = revoked_only = 0
+    for ident, digest, encrypted, revoked in db.execute(
+            "SELECT id, hash, lti_code_enc, revoked FROM codes").fetchall():
         if encrypted is None:
+            # Gesperrte Alt-Codes bleiben nur als gesperrte Zeile bis zum Ablauf erhalten.
+            if revoked == 1:
+                revoked_only += 1
+                continue
             unsealed += 1
             continue
         try:
@@ -46,7 +51,7 @@ def _rekey(db, source, target, confirmed):
         verified += 1
     if unsealed and (source.code_pepper != target.code_pepper or not (confirmed or verified)):
         raise RuntimeError(f"{unsealed} Codes ohne überprüfbare Übernahme. Keine Zieldatei erstellt.")
-    return verified, unsealed
+    return verified, unsealed, revoked_only
 
 
 def stage(source: Settings, target: Settings, destination: Path):
@@ -72,7 +77,7 @@ def stage(source: Settings, target: Settings, destination: Path):
                 raise RuntimeError("Fehlender oder unbekannter Materialbestand")
         with closing(connect(material)) as db, db:
             instances.verify(db)
-            verified, unsealed = _rekey(db, source, target, source.product == "material")
+            verified, unsealed, revoked_only = _rekey(db, source, target, source.product == "material")
         with closing(connect(classroom)) as db, db:
             if db.execute("SELECT material_key FROM instance_info").fetchone()[0] is not None:
                 raise RuntimeError("Bereits übernommene Classroom-Instanz")
@@ -90,7 +95,8 @@ def stage(source: Settings, target: Settings, destination: Path):
         if Path(str(classroom) + "-wal").exists() and Path(str(classroom) + "-wal").stat().st_size:
             raise RuntimeError("Datenbank enthält noch nicht übernommene WAL-Seiten")
         os.link(classroom, destination / classroom.name)
-    return {"tables": counts, "verified": verified, "unchanged_hash_only": unsealed}
+    return {"tables": counts, "verified": verified, "unchanged_hash_only": unsealed,
+            "revoked_hash_only": revoked_only}
 
 
 def main():

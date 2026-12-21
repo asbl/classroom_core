@@ -29,7 +29,7 @@ from urllib.parse import unquote
 
 from pydantic import ValidationError
 
-from .course_preview import from_course_preview
+from ..plugin_adapters.course_import import import_course
 from .manifest_v1 import exercise_thumbnails, from_manifest_v1, normalize_paths_for_release, to_manifest_v1
 from .schema_v1 import pruefe_manifest_v1
 from .model import Catalog, thaw
@@ -310,24 +310,21 @@ def _envelope(raw: Any, scope: str) -> _Envelope:
 
 def _from_preview(raw: Any, scope: str) -> _Envelope:
     try:
-        catalog = from_course_preview(raw, scope=scope)
+        imported = import_course(raw, scope)
     except (ValueError, ValidationError) as error:
         raise ReleaseValidationError(f"Kursvorschau ist ungültig: {error}") from error
     artifacts: dict[str, Artifact] = {}
-    course = raw["course"]
-    for chapter in course["chapters"]:
-        for activity in chapter["activities"]:
-            package = activity["package"]
-            if package is None:
-                continue
-            href = _href(package["href"], "Paketpfad")
-            artifact = _artifact({"sha256": package["sha256"], "bytes": package["bytes"]},
-                                 f"Paket {href}")
-            if href in artifacts and artifacts[href] != artifact:
-                raise ReleaseValidationError(f"Paketpfad {href} ist mehrdeutig.")
-            artifacts[href] = artifact
+    for imported_artifact in imported.artifacts:
+        href = _href(imported_artifact.href, "Paketpfad")
+        artifact = _artifact({
+            "sha256": imported_artifact.sha256,
+            "bytes": imported_artifact.bytes,
+        }, f"Paket {href}")
+        if href in artifacts and artifacts[href] != artifact:
+            raise ReleaseValidationError(f"Paketpfad {href} ist mehrdeutig.")
+        artifacts[href] = artifact
     return _envelope({"schema": RELEASE_SCHEMA, "scope": scope,
-                      "catalog": _catalog_json(catalog), "artifacts": {
+                      "catalog": _catalog_json(imported.catalog), "artifacts": {
                           href: {"sha256": artifact.sha256, "bytes": artifact.bytes}
                           for href, artifact in artifacts.items()
                       }}, scope)

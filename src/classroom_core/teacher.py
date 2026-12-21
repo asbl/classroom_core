@@ -293,10 +293,11 @@ def api_statistik(request: Request, app, fuer_classroom=False) -> JSONResponse:
         statistik = {'klassen': _klassen(app), 'nutzung': nutzungs_stats(db),
                      'pro_set': set_overview(db, reader), 'hotspots': fehler_hotspots(db),
                      **material_export(db, reader)}
-    return JSONResponse({
+    from .plugin_adapters.statistics import statistics_response
+    return statistics_response({
         "instance": {"base_url": str(request.base_url).rstrip('/') if fuer_classroom else app.state.settings.base_url,
                      "product": 'classroom' if fuer_classroom else app.state.product,
                      "version": app.version, "commit": getattr(app.state, "commit", None)},
         "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         **statistik,
-    }, headers={"Cache-Control": "no-store"})
+    })

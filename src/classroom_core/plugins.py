@@ -33,7 +33,7 @@ import re
 import socket
 import ssl
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from cryptography.fernet import InvalidToken
@@ -69,17 +69,17 @@ class Manifest(Payload):
         default=frozenset({"status"}), strict=False)
 
 
-class KartenZaehlung(Payload):
-    total: int = Field(ge=0)
-    started: int = Field(ge=0)
-    finished: int = Field(ge=0)
+class ZusatzWerte(Payload):
+    """Generisches Zusatzobjekt; Bedeutung und Pflichtfelder liegen im Adapter."""
+
+    model_config = ConfigDict(extra="allow", frozen=True, strict=True, allow_inf_nan=False)
 
 
 class Status(Payload):
     """Antwort von GET <api_base>/status (Bearer-Token).
 
-    `cards` ist die Zählung des Dungeonmaster-Referenzplugins; andere Plugins
-    liefern eigene Zusatzfelder, die dank extra="allow" mitpassed werden.
+    `cards` bleibt als kompatibles Zusatzobjekt mit Attributzugriff erhalten.
+    Seine fachliche Validierung ist nicht Teil des allgemeinen Marketplace.
     """
 
     model_config = ConfigDict(extra="allow", frozen=True, strict=True, allow_inf_nan=False)
@@ -88,24 +88,14 @@ class Status(Payload):
     ok: Literal[True]
     name: str = Field(min_length=1, max_length=120)
     version: str = Field(min_length=1, max_length=40)
-    cards: KartenZaehlung | None = None
+    cards: ZusatzWerte | None = None
 
 
-class Kartenstand(Payload):
-    """Nur die für die Lehrkraft sichtbaren Felder aus der Kartenübersicht."""
+class Overview(Payload):
+    """Plugin-neutrale Übersicht; die Fachvalidierung liegt im jeweiligen Adapter."""
 
-    model_config = ConfigDict(extra="ignore")
-    nummer: int | None = Field(default=None, ge=1)
-    gruppe: Literal["A", "B"]
-    stand: str = Field(pattern=r"^(noch nicht gestartet|Station [1-5]|Endkampf · [0-4]/4|fertig)$")
-    hp: int = Field(ge=0)
-    hp_max: int = Field(gt=0)
-    fertig: bool
-
-
-class Kartenuebersicht(Payload):
     protocol: Literal["classroom.plugin/1"]
-    cards: list[Kartenstand]
+    cards: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
 
 
 class Launch(Payload):
@@ -266,24 +256,34 @@ def status_laden(api_base: str, token: str, *, allow_private: bool = False, tran
     """Lädt und validiert den Live-Status einer installierten Plugin-Instanz."""
     roh = hole_json(api_base.rstrip("/") + "/status", token=token,
                     allow_private=allow_private, transport=transport, resolver=resolver)
+    from .plugin_adapters.dungeonmaster import validate_status
     try:
-        return Status.model_validate(roh)
+        return validate_status(roh)
     except ValueError:
         raise PluginFehler("Status entspricht nicht dem Protokoll " + PROTOCOL) from None
 
 
-def uebersicht_laden(api_base: str, token: str, *, allow_private: bool = False,
-                      transport=None, resolver=None) -> Kartenuebersicht:
+def rohe_uebersicht_laden(api_base: str, token: str, *, allow_private: bool = False,
+                          transport=None, resolver=None) -> Overview:
+    """Lädt eine Übersicht ohne fachspezifische Feldvalidierung."""
     roh = hole_json(api_base.rstrip("/") + "/overview", token=token,
                     allow_private=allow_private, transport=transport, resolver=resolver)
     try:
-        daten = Kartenuebersicht.model_validate(roh)
+        return Overview.model_validate(roh)
     except ValueError:
-        raise PluginFehler("Ungültige Kartenübersicht.") from None
-    if any(k.hp > k.hp_max or k.fertig != (k.stand == "fertig")
-           or k.nummer not in (None, nr) for nr, k in enumerate(daten.cards, 1)):
-        raise PluginFehler("Widersprüchlicher Kartenstand.")
-    return daten
+        raise PluginFehler("Ungültige Übersicht.") from None
+
+
+def uebersicht_laden(api_base: str, token: str, *, allow_private: bool = False,
+                     transport=None, resolver=None) -> "Kartenuebersicht":
+    """Kompatibilitätswrapper für die bisherige Dungeonmaster-Übersicht."""
+    daten = rohe_uebersicht_laden(api_base, token, allow_private=allow_private,
+                                  transport=transport, resolver=resolver)
+    from .plugin_adapters.dungeonmaster import validate_overview
+    try:
+        return validate_overview(daten.model_dump())
+    except ValueError as exc:
+        raise PluginFehler(str(exc)) from None
 
 
 def launch_anfordern(api_base: str, token: str, user: str, *, optionen: dict | None = None,
@@ -376,3 +376,11 @@ def token_fuer(db, settings, plugin_id: str) -> str:
         return open_code(row[0], settings.seal_key)
     except InvalidToken:
         raise PluginFehler("Plugin-Zugangsdaten nicht lesbar.") from None
+
+
+def __getattr__(name: str):
+    """Hält die früheren Dungeonmaster-Importe als Kompatibilitätsschicht bereit."""
+    if name in {"KartenZaehlung", "Kartenstand", "Kartenuebersicht"}:
+        from .plugin_adapters import dungeonmaster
+        return getattr(dungeonmaster, name)
+    raise AttributeError(name)

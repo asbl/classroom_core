@@ -94,9 +94,28 @@ Aktivitäts-IDs bleibt für Release-Leser und Laufzeit ausdrücklich zu entschei
   öffentlich ausgeliefert, ihr Inhalt ist daher `public`; zeitgesteuerte Lösungsfreigaben
   wendet die View zur Laufzeit an.
 
+## Release-View-MVP
+
+Als erster, von den offenen Laufzeitentscheidungen unabhängiger Schritt verwaltet Classroom eigentümerbezogene
+Release-Views für Material und Kurse:
+
+- `classroom_views` bindet eine View an ihre Lehrkraft, Art, Scope und eine ausgewählte `release_id`. Eindeutig ist
+  `(lehrer_id, scope)`; verschiedene Lehrkräfte können denselben Scope daher unabhängig verwenden.
+- Versionswahl und Rollback ändern nur die View, niemals den globalen `ReleaseStore`-Stand. Das Löschen entfernt nur
+  den View-Datensatz. Die Anmeldung legt den Eigentümer fest; fremde Views liefern 404. Die Historie zeigt nur typgleiche Releases.
+- Admins erteilen pro Lehrkraft, Art und Scope Leserechte, Verwaltungsrechte oder Veröffentlichungsrechte.
+  Neue und migrierte Views sind Entwürfe. Erst die Veröffentlichung erzeugt eine öffentliche UUID.
+  Zurückziehen und der Entzug des Veröffentlichungsrechts machen den Link dauerhaft ungültig.
+  Die Rechte für Auswertungen und Lernstände bleiben eine separate Entscheidung.
+- Die öffentliche Vorschau unter Classroom projiziert ausschließlich eine Allowlist aus Titeln, Struktur und
+  Fachangaben. Sie filtert nicht öffentliche Inhalte, Lösungen, verborgene Abschnitte und leere Elemente und gibt
+  keine IDs, Pfade, URLs, Hashes, Legacy-Daten, Gruppenangaben, Datei-Downloads oder Paketinhalte aus.
+- Nicht enthalten sind Kurseditor, Lerngruppen, Lernstände, automatische Domainumstellung und Rückbau der Altpfade.
+
 ## Offene Entscheidungen
 
-Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was von ihnen abhängt.
+Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was von ihnen abhängt. Das
+Release-View-MVP oben ist bewusst unabhängig davon und trifft keine dieser Entscheidungen vorweg.
 
 - **Lernidentität:** Soll das Kursraum-Modell (Lerngruppe → Teilnehmende → Einladungs-/
   Wiederzugangscode) die gemeinsame Grundlage für Material-Codes, Classroom-Aufträge und
@@ -158,7 +177,7 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
    wegen des 256-MiB-Uploadlimits offen; ebenso die timer-/server-seitige Backup-Einbindung und
    der Golden Master der vollständigen echten Kursansicht. Am Server wurden keine Daten verändert.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).
-6. View-Bindung der Domains, Rückbau der Altpfade.
+6. View-Bindung der Domains, Rückbau der Altpfade. Weiter offen; das Release-View-MVP ersetzt keine Domainumstellung.
 
 ## Konsequenzen
 

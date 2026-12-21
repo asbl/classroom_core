@@ -605,7 +605,7 @@ class ReleaseStore:
             self._write_state(directory, new_state)
             return {**new_state.as_dict(), "release_id": target_id, "created": False}
 
-    def _load_release(self, directory: Path, scope: str, release_id: str) -> ReleaseRecord:
+    def _metadata(self, directory: Path, release_id: str) -> bytes:
         release_id = _release_id(release_id)
         releases = self._releases_directory(directory)
         release_dir = releases / release_id
@@ -624,6 +624,14 @@ class ReleaseStore:
             metadata = metadata_path.read_bytes()
             if hashlib.sha256(metadata).hexdigest() != release_id:
                 raise ReleaseStateError("Release-ID und Metadaten passen nicht zusammen.")
+            return metadata
+        except OSError as error:
+            raise ReleaseStateError("Release-Metadaten sind nicht lesbar.") from error
+
+    def _load_release(self, directory: Path, scope: str, release_id: str) -> ReleaseRecord:
+        metadata = self._metadata(directory, release_id)
+        release_dir = directory / "releases" / release_id
+        try:
             raw = _json_bytes(metadata, "release.json")
             envelope = _envelope(raw, scope)
             if envelope.metadata != metadata:

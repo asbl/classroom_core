@@ -353,8 +353,64 @@ def _migration_7(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE classroom_plugins_new RENAME TO classroom_plugins")
 
 
+def _migration_8(db: sqlite3.Connection) -> None:
+    """Eigentümerbezogene Views mit eigener Release-Auswahl für Material und Kurse."""
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_views (
+  id INTEGER PRIMARY KEY,
+  lehrer_id INTEGER NOT NULL REFERENCES classroom_lehrer(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('material', 'course')),
+  name TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  release_id TEXT NOT NULL,
+  created TEXT NOT NULL,
+  updated TEXT NOT NULL,
+  UNIQUE (lehrer_id, scope)
+)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS idx_classroom_views_owner
+               ON classroom_views(lehrer_id, kind)""")
+
+
+def _migration_9(db: sqlite3.Connection) -> None:
+    """Bestehende Views als Entwürfe übernehmen. Keine impliziten Freigaben."""
+    if "public_id" not in {row[1] for row in db.execute("PRAGMA table_info(classroom_views)")}:
+        db.execute("ALTER TABLE classroom_views ADD COLUMN public_id TEXT")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_views_public ON classroom_views(public_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_view_access (
+      lehrer_id INTEGER NOT NULL REFERENCES classroom_lehrer(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('material', 'course')),
+      scope TEXT NOT NULL,
+      permission TEXT NOT NULL CHECK (permission IN ('read', 'manage', 'publish')),
+      PRIMARY KEY (lehrer_id, kind, scope)
+    )""")
+
+
+def _migration_10(db: sqlite3.Connection) -> None:
+    """IDs nie erneut vergeben und konkurrierende Formularänderungen erkennen."""
+    if "revision" in {row[1] for row in db.execute("PRAGMA table_info(classroom_views)")}:
+        return
+    db.execute("""CREATE TABLE classroom_views_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lehrer_id INTEGER NOT NULL REFERENCES classroom_lehrer(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('material', 'course')),
+      name TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      release_id TEXT NOT NULL,
+      created TEXT NOT NULL,
+      updated TEXT NOT NULL,
+      public_id TEXT,
+      revision INTEGER NOT NULL DEFAULT 1,
+      UNIQUE (lehrer_id, scope)
+    )""")
+    columns = "id, lehrer_id, kind, name, scope, release_id, created, updated, public_id"
+    db.execute(f"INSERT INTO classroom_views_new ({columns}) SELECT {columns} FROM classroom_views")
+    db.execute("DROP TABLE classroom_views")
+    db.execute("ALTER TABLE classroom_views_new RENAME TO classroom_views")
+    db.execute("CREATE UNIQUE INDEX idx_views_public ON classroom_views(public_id)")
+    db.execute("CREATE INDEX idx_classroom_views_owner ON classroom_views(lehrer_id, kind)")
+
+
 MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
-              _migration_7)
+              _migration_7, _migration_8, _migration_9, _migration_10)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

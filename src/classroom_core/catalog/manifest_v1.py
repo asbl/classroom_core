@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -352,6 +353,26 @@ def version_fields_v1(version: ContentVersion, *, source_files: dict | None = No
     if version.sha256 is not None:
         kanonisch["sha256"] = version.sha256
     return _zusammen(thaw(version.props), kanonisch)
+
+
+def display_item_for_placement(catalog: Catalog, placement: Placement) -> ContentItem:
+    """Schema-1-Abweichungen nur auf Anzeigefelder dieses Einsatzes anwenden."""
+    item = catalog.items[placement.material_id]
+    if item.visibility != "public" or item.kind == "loesung" or not isinstance(catalog.legacy_v1, Mapping):
+        return item
+    overrides = catalog.legacy_v1.get("overrides")
+    if not isinstance(overrides, Mapping):
+        return item
+    override = overrides.get(placement.placement_id)
+    if not isinstance(override, Mapping):
+        return item
+    slot = next((key for key, category in _CATEGORY.items() if category == item.category), None)
+    if slot is None:
+        return item
+    fields = {field: override[key] if _text(override.get(key)) else None
+              for key, field in _ITEM_FIELDS[slot].items()}
+    # Sichtbarkeit und alle Versionen bleiben am kanonischen Inhalt gebunden.
+    return item.model_copy(update=fields)
 
 
 def placement_v1(catalog: Catalog, slot: str, placement: Placement) -> dict:

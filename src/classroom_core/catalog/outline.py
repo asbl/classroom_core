@@ -1,0 +1,85 @@
+"""Öffentliche, datenminimierte Gliederung eines Katalogs."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from .course_preview import COURSE_PREVIEW_PRODUCER
+from .manifest_v1 import display_item_for_placement
+from .model import Catalog, ContentItem, Placement
+
+_TITEL_FELDER = ("titel", "app_titel", "title")
+
+
+def _titel(item: ContentItem, placement: Placement) -> str:
+    for feld in _TITEL_FELDER:
+        wert = placement.attrs.get(feld)
+        if isinstance(wert, str) and wert.strip():
+            return wert.strip()
+    course = placement.attrs.get(COURSE_PREVIEW_PRODUCER)
+    if isinstance(course, Mapping):
+        title = course.get("title")
+        if isinstance(title, str) and title.strip():
+            return title.strip()
+    return item.title or item.kind or item.category
+
+
+def public_outline(catalog: Catalog) -> list[dict[str, Any]]:
+    """Gibt nur öffentliche Anzeigetexte aus; niemals IDs, Pfade oder Inhaltsdaten."""
+    collections: list[dict[str, Any]] = []
+    for collection in catalog.collections:
+        sections: list[dict[str, Any]] = []
+        sheets = set()
+        exercises = []
+        for section in collection.sections:
+            if section.hidden:
+                continue
+            entries: list[dict[str, Any]] = []
+            for placement in section.entries:
+                item = display_item_for_placement(catalog, placement)
+                if item.visibility != "public" or item.kind == "loesung":
+                    continue
+                entry: dict[str, Any] = {
+                    "title": _titel(item, placement),
+                    "kind": item.kind or item.category,
+                }
+                # Nur die Anzeigekategorie übernehmen, keine Rollen oder Quellen exportieren.
+                if collection.kind == "lesson":
+                    if item.category == "exercise":
+                        entry["display"] = "exercises"
+                        exercises.append((entry, placement.attrs.get("gruppe")))
+                    elif item.kind == "presentation":
+                        entry["display"] = "slides"
+                    else:
+                        sheets.add(entry["title"])
+                        if item.role == "foerder" or item.category == "support":
+                            entry["display"] = "support"
+                for feld in ("subject", "topic", "subtopic"):
+                    wert = getattr(item, feld)
+                    if wert:
+                        entry[feld] = wert
+                entries.append(entry)
+            if entries:
+                sections.append({"title": section.title or "Abschnitt", "entries": entries})
+        # Nur bereits sichtbare Blatttitel für die Zuordnung verwenden.
+        for exercise, label in exercises:
+            if isinstance(label, str) and label in sheets:
+                exercise["sheet"] = label
+        if not sections:
+            continue
+        daten: dict[str, Any] = {
+            "kind": collection.kind,
+            "title": collection.title or collection.unit_title or (
+                "Kurs" if collection.kind == "course" else "Stunde"),
+            "sections": sections,
+        }
+        if collection.date:
+            daten["date"] = collection.date
+        if collection.topic:
+            daten["topic"] = collection.topic
+        collections.append(daten)
+    return collections
+
+
+__all__ = ["public_outline"]

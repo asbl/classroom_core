@@ -110,9 +110,62 @@ def test_plugin_upgrade_auf_kopie_mit_bestandsdaten(tmp_path, monkeypatch):
         assert bestand.execute("SELECT id FROM classroom_lehrer").fetchall() == [(42,)]
 
 
+def test_migration_8_ergaenzt_views_und_erhaelt_bestand(tmp_path, monkeypatch):
+    path = tmp_path / "vor-views.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:7])
+        with closing(db.connect(path)) as alt:
+            alt.execute("INSERT INTO classroom_lehrer(id, username, passwort_hash, created, rolle)"
+                        " VALUES (7, 'bestand', 'test', '2026-01-01', 'lehrer')")
+            alt.commit()
+            assert alt.execute("PRAGMA user_version").fetchone() == (7,)
+    with closing(db.connect(path)) as database:
+        assert database.execute("PRAGMA user_version").fetchone() == (len(db.MIGRATIONS),)
+        assert database.execute("SELECT username FROM classroom_lehrer WHERE id=7").fetchone() == ("bestand",)
+        spalten = {row[1] for row in database.execute("PRAGMA table_info(classroom_views)")}
+        assert {"lehrer_id", "kind", "scope", "release_id"} <= spalten
+        assert not database.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_future_version_rejected(tmp_path):
     path = tmp_path / 'future.db'
     with closing(sqlite3.connect(path)) as database:
         database.execute('PRAGMA user_version=999')
     with pytest.raises(RuntimeError, match='999'):
         db.connect(path)
+
+
+def test_migration_9_uebernimmt_bisherige_view_als_entwurf(tmp_path, monkeypatch):
+    path = tmp_path / "v8.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:8])
+        with closing(db.connect(path)) as old, old:
+            old.execute("""INSERT INTO classroom_lehrer(id, username, passwort_hash, created)
+                           VALUES (7, 'bestand', 'x', '2026')""")
+            old.execute("""INSERT INTO classroom_views VALUES
+                           (3, 7, 'course', 'Kurs', 'oop', ?, '2026', '2026')""", ("a" * 64,))
+    with closing(db.connect(path)) as new:
+        assert new.execute("SELECT id, lehrer_id, release_id, public_id FROM classroom_views").fetchone() == (
+            3, 7, "a" * 64, None)
+        assert not new.execute("SELECT * FROM classroom_view_access").fetchall()
+
+
+def test_migration_10_erhaelt_oeffentliche_ansicht_und_freigabe(tmp_path, monkeypatch):
+    path = tmp_path / "v9.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:9])
+        with closing(db.connect(path)) as old, old:
+            old.execute("""INSERT INTO classroom_lehrer(id, username, passwort_hash, created)
+                           VALUES (7, 'bestand', 'x', '2026')""")
+            old.execute("""INSERT INTO classroom_views VALUES
+                           (12, 7, 'course', 'Kurs', 'oop', ?, '2026', '2026', 'link')""", ("a" * 64,))
+            old.execute("INSERT INTO classroom_view_access VALUES (7, 'course', 'oop', 'publish')")
+    with closing(db.connect(path)) as new:
+        assert new.execute("SELECT id, public_id, revision FROM classroom_views").fetchone() == (12, "link", 1)
+        assert new.execute("SELECT permission FROM classroom_view_access").fetchone() == ("publish",)
+        new.execute("DELETE FROM classroom_views")
+        cursor = new.execute("""INSERT INTO classroom_views
+            (lehrer_id, kind, name, scope, release_id, created, updated)
+            VALUES (7, 'course', 'Kurs', 'oop', ?, '2026', '2026')""", ("b" * 64,))
+        assert cursor.lastrowid > 12
+        assert not new.execute("PRAGMA foreign_key_check").fetchall()

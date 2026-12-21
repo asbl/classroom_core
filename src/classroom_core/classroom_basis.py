@@ -19,7 +19,7 @@ from .stats import school_year_end
 
 LOG = logging.getLogger("online-material.classroom")
 
-_IMAGE_COMMIT = re.compile(r"^online-material:([0-9a-f]{7,40})$")
+_IMAGE_COMMIT = re.compile(r"^(?:online-material|classroom):([0-9a-f]{7,40})$")
 
 
 def asset_version() -> str:

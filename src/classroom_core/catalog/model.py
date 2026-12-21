@@ -14,9 +14,8 @@ unabhängig vom Quellformat:
 Alle Objekte sind tief unveränderlich: Listen werden zu Tupeln, Objekte zu schreibgeschützten
 Mappings. Ein zwischengespeicherter Katalog kann deshalb gefahrlos geteilt werden.
 
-Angaben, die nur für die exakte Rückübersetzung in ein Quellformat nötig sind, stehen nicht
-in den kanonischen Feldern, sondern gekapselt in `Catalog.legacy_v1`; nur `manifest_v1.py`
-kennt deren Aufbau.
+Schema-1-Angaben für die Rückübersetzung und abweichende Einsatzmetadaten stehen in
+`Catalog.legacy_v1`. Nur `manifest_v1.py` kennt deren Aufbau.
 """
 
 from __future__ import annotations
@@ -219,7 +218,7 @@ class Catalog(_Model):
     collections: tuple[Collection, ...] = ()
     items: Items = Field(default_factory=_leer)
     props: Props = Field(default_factory=_leer)
-    legacy_v1: Json = None            # nur für die Schema-1-Rückübersetzung, siehe manifest_v1.py
+    legacy_v1: Json = None            # Schema-1-Rückübersetzung und Einsatzmetadaten
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 

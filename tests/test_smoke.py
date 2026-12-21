@@ -136,3 +136,13 @@ def test_leere_instanz_wird_abgelehnt(tmp_path, monkeypatch, env):
     monkeypatch.setenv("OM_DATA_DIR", str(tmp_path / "leer"))
     with pytest.raises(RuntimeError, match="Separate Instanz fehlt"):
         instances.check_instance(Settings.from_env())
+
+
+def test_asset_version_fuer_beide_image_namen(monkeypatch):
+    from classroom_core.classroom_basis import asset_version
+
+    for image in ("online-material", "classroom"):
+        monkeypatch.setenv("OM_IMAGE", f"{image}:abcdef1234")
+        assert asset_version() == "abcdef1234"
+    monkeypatch.setenv("OM_IMAGE", "classroom:latest")
+    assert asset_version() == "dev"

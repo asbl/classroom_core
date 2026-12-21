@@ -128,6 +128,29 @@ Nur bei `OM_PRODUCT=classroom` registriert [release.py](src/classroom_core/relea
 256 MiB begrenzt; ZIP-, Metadaten- und Artefaktlimits werden zusätzlich beim Entpacken geprüft.
 Die Endpunkte deployen nichts und führen keinen Paketcode aus.
 
+**Eigentümerbezogene Release-Views:** Migration 8 legt `classroom_views` an. [view_store.py](src/classroom_core/view_store.py)
+validiert Name, Art und Scope sowie den Eigentümer und speichert je View eine `release_id`; eindeutig ist
+`(lehrer_id, scope)`, sodass verschiedene Lehrkräfte denselben Scope unabhängig verwenden können. Das Auswählen
+einer Version und ein Rollback ändern nur diese View, nicht den globalen `ReleaseStore`-Stand. Das Löschen entfernt
+nur den View-Datensatz. [catalog/outline.py](src/classroom_core/catalog/outline.py) erzeugt für die Vorschau eine
+Allowlist aus Titeln, Struktur und Fachangaben. Nicht öffentliche Inhalte, Lösungen, verborgene Abschnitte und leere
+Elemente werden gefiltert; IDs, Pfade, URLs, Hashes, Legacy-Daten, Gruppenangaben und sonstige Properties werden nicht
+projiziert. Die Projektion enthält keine Artefakte oder Paketdaten.
+
+Migration 9 übernimmt bestehende Views als Entwürfe. Administratoren vergeben in Classroom
+je Lehrkraft, Art und Scope die aufeinander aufbauenden Rechte Lesen, Verwalten und Veröffentlichen.
+Bei Veröffentlichung entsteht ein eigener UUID-Link. Zurückziehen oder der Entzug des
+Veröffentlichungsrechts macht diesen Link ungültig. Numerische Altlinks bleiben ungültig.
+[view_releases.py](src/classroom_core/view_releases.py) prüft den Hash der Metadaten,
+speichert gefilterte Gliederungen im Prozess zwischen und berücksichtigt beim Rollback
+nur Versionen desselben Katalogtyps. Import, Backup und Restore prüfen alle Dateien.
+
+Migration 10 erhält die bestehenden IDs und öffentlichen Links. Sie verhindert, dass SQLite
+gelöschte IDs erneut vergibt. Jede Änderung einer Ansicht erhöht ihre Revision. Formulare mit
+veralteter Revision erhalten HTTP 409. Bei mehrfach verwendeten Dokumenten berücksichtigt
+der Zeitstrahl Titel, Art und Rolle des jeweiligen Einsatzes. Verborgene Inhalte und als
+Lösung eingestufte Dokumente bleiben von der öffentlichen Darstellung ausgeschlossen.
+
 **Backup und Restore:** [release_backup.py](src/classroom_core/release_backup.py) sichert alle
 Scopes mit vollständiger History in ein ZIP mit SHA-256 und Bytegröße je Datei. Beim Backup wird
 jeder Scope gesperrt und samt Artefakten validiert; das Ergebnis ist je Scope konsistent, nicht
@@ -138,9 +161,12 @@ Release-Bestand und akzeptiert ausschließlich ein neues Zielverzeichnis:
 python -m classroom_core.backup /geschuetzt/backup                 # SQLite, separat
 python -m classroom_core.release_backup backup /geschuetzt/backup
 python -m classroom_core.release_backup restore \
-  /geschuetzt/backup/releases-ZEITSTEMPEL.zip /neues/data/releases
+  /geschuetzt/backup/releases-ZEITSTEMPEL.zip /neues/data/releases \
+  --database /neues/data/classroom.sqlite3
 ```
 
+Mit `--database` prüft der Restore vor der Bereitstellung zusätzlich alle View-Verweise der
+SQLite-Kopie einschließlich historischer Versionen. Ohne diese Option wird nur das Archiv geprüft.
 Das Restore-Ziel `…/releases` darf noch nicht existieren. Datenbank und Releases müssen für eine
 echte Instanz gemeinsam aus demselben Wartungsfenster wiederhergestellt werden. Die Archive
 ersetzen nicht die separat geschützte Sicherung der Secrets. Sie können nicht öffentliche Inhalte

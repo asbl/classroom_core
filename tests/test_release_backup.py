@@ -339,3 +339,45 @@ def test_kontrollierter_pilot_auf_provisionierter_testinstanz(tmp_path, monkeypa
                             headers={"Authorization": "Bearer test-key", "X-Release-Previous": first_id})
         assert second.status_code == 201, second.text
     assert restored_reader.catalog("kurse") == from_course_preview(_payload(b"zweite-version", "c" * 64))
+
+
+def test_restore_prueft_views_vor_bereitstellung(tmp_path):
+    from contextlib import closing
+    from classroom_core.db import connect
+    from classroom_core.view_store import create_view
+
+    root = tmp_path / "releases"
+    release = ReleaseStore(root).publish("kurse", _course_zip(tmp_path / "pilot.zip"))
+    archive = create_backup(root, tmp_path / "backup.zip")
+    database = tmp_path / "classroom.sqlite3"
+    target = tmp_path / "restore"
+    with closing(connect(database)) as db:
+        db.execute("""INSERT INTO classroom_lehrer(id, username, passwort_hash, created, rolle)
+                      VALUES (1, 'test', 'x', '2026', 'admin')""")
+        create_view(db, owner_id=1, name="Test", scope="kurse", kind="course", release_id="a" * 64)
+        for kind in ("course", "material"):
+            with pytest.raises(ReleaseStateError, match="View verweist"):
+                restore_backup(archive, target, database=database)
+            assert not target.exists()
+            with db:
+                db.execute("UPDATE classroom_views SET release_id=?, kind=?",
+                           (release["release_id"], "material" if kind == "course" else "course"))
+    assert main(["restore", str(archive), str(target), "--database", str(database)]) == 0
+
+
+def test_vorschau_cache_prueft_metadaten_ohne_paketdateien(tmp_path):
+    from classroom_core.view_releases import select_release
+
+    root = tmp_path / "releases"
+    store = ReleaseStore(root)
+    release_id = store.publish("kurse", _course_zip(tmp_path / "pilot.zip"))["release_id"]
+    directory = root / "kurse" / "releases" / release_id
+    _, outline, _ = select_release(root, "kurse", "course", release_id)
+    assert outline[0]["title"] == "Pilotkurs"
+    (directory / "files" / HREF).write_bytes(b"defekt")
+    assert select_release(root, "kurse", "course", release_id)[1] == outline
+    with pytest.raises(ReleaseStateError):
+        store.read_release("kurse", release_id)
+    (directory / "release.json").write_bytes(b"{}")
+    with pytest.raises(ReleaseStateError):
+        select_release(root, "kurse", "course", release_id)

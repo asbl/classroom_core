@@ -16,10 +16,12 @@ import json
 import logging
 import os
 import shutil
+import sqlite3
 import stat
 import tempfile
 import time
 import zipfile
+from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -39,7 +41,8 @@ from .catalog.release import (
     _zip_name,
 )
 from .config import Settings
-from .instances import check_instance
+from .instances import check_instance, readonly
+from .view_releases import select_release
 
 LOG = logging.getLogger(__name__)
 BACKUP_SCHEMA = "classroom.release-backup/1"
@@ -251,7 +254,21 @@ def _extract(archive: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path, expe
         raise ReleaseValidationError(f"SHA-256 oder Bytegröße passt nicht: {target.name}")
 
 
-def restore_backup(source: str | Path, destination: str | Path) -> Path:
+def verify_view_references(root: Path, database: Path) -> None:
+    """Prüft auch Entwürfe und historische Versionen vor der Bereitstellung."""
+    try:
+        with closing(readonly(database)) as db:
+            rows = db.execute("SELECT DISTINCT scope, kind, release_id FROM classroom_views")
+            for scope, kind, release_id in rows:
+                try:
+                    select_release(root, scope, kind, release_id)
+                except ReleaseError as error:
+                    raise ReleaseStateError("View verweist auf fehlendes oder unpassendes Release.") from error
+    except sqlite3.Error as error:
+        raise ReleaseStateError("Classroom-Views der Sicherung nicht lesbar.") from error
+
+
+def restore_backup(source: str | Path, destination: str | Path, *, database: Path | None = None) -> Path:
     """Prüft ein Backup und stellt es atomar in ein bisher nicht vorhandenes Ziel her."""
     source = Path(source)
     destination = Path(destination)
@@ -267,6 +284,8 @@ def restore_backup(source: str | Path, destination: str | Path) -> Path:
             for relative, artifact in expected.items():
                 _extract(archive, members[f"files/{relative}"], staging / relative, artifact)
         _validate_tree(staging)
+        if database is not None:
+            verify_view_references(staging, database)
         try:
             destination.mkdir(mode=0o700)
             reserved = True
@@ -298,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     restore.add_argument("source", type=Path)
     restore.add_argument("destination", type=Path,
                          help="neues Ziel, z. B. NEUES_DATA_DIR/releases; es darf noch nicht existieren")
+    restore.add_argument("--database", type=Path, help="SQLite-Kopie zum Abgleich aller View-Verweise")
     arguments = parser.parse_args(argv)
     try:
         if arguments.action == "backup":
@@ -307,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
             target = arguments.target / time.strftime("releases-%Y%m%dT%H%M%SZ.zip", time.gmtime())
             print(create_backup(settings.release_root, target))
         else:
-            print(restore_backup(arguments.source, arguments.destination))
+            print(restore_backup(arguments.source, arguments.destination, database=arguments.database))
         return 0
     except (ReleaseError, OSError) as error:
         parser.exit(1, f"Fehler: {error}\n")

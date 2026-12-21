@@ -190,3 +190,13 @@ def test_schema1_projektion_verlässt_keine_section_angaben():
     }])
     with pytest.raises(ValueError, match="Abschnittsangaben"):
         to_manifest_v1(catalog)
+
+
+def test_outline_zeigt_einsatzbezogene_titel():
+    from classroom_core.catalog.outline import public_outline
+    payload = _payload()
+    _find_activity(payload, "app1")["title"] = "Brüche"
+    _find_activity(payload, "app2")["title"] = "Verborgen"
+    outline = public_outline(from_course_preview(payload))
+    assert outline[0]["sections"][0]["entries"][1]["title"] == "Brüche"
+    assert "Verborgen" not in str(outline)

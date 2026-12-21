@@ -27,6 +27,10 @@ def _titel(item: ContentItem, placement: Placement) -> str:
 
 def public_outline(catalog: Catalog) -> list[dict[str, Any]]:
     """Gibt nur öffentliche Anzeigetexte aus; niemals IDs, Pfade oder Inhaltsdaten."""
+    return _outline(catalog)
+
+
+def _outline(catalog: Catalog, thumbnail=None) -> list[dict[str, Any]]:
     collections: list[dict[str, Any]] = []
     for collection in catalog.collections:
         sections: list[dict[str, Any]] = []
@@ -55,6 +59,10 @@ def public_outline(catalog: Catalog) -> list[dict[str, Any]]:
                         sheets.add(entry["title"])
                         if item.role == "foerder" or item.category == "support":
                             entry["display"] = "support"
+                if thumbnail and collection.kind == "lesson" and item.category == "material":
+                    token = thumbnail(catalog.version_of(placement))
+                    if token:
+                        entry["thumbnail"] = token
                 for feld in ("subject", "topic", "subtopic"):
                     wert = getattr(item, feld)
                     if wert:

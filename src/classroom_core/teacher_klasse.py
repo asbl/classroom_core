@@ -31,9 +31,9 @@ from . import diagnose as sd
 from . import feedback as fb
 from . import klasse as kl
 from .stats import SCHULZEIT, cockpit_zeitraum, code_rows, set_overview
-from .stats import fehler_hotspots, load_manifest, lokalzeit, parse_due
+from .stats import fehler_hotspots, lokalzeit, parse_due
 from .teacher_auth import _require
-from .teacher_layout import (_balken, _datum, _due_text, _e, _filter, _klasse_wahl, _klassen, _leer, _page, _webroot)
+from .teacher_layout import (_balken, _datum, _due_text, _e, _filter, _klasse_wahl, _klassen, _leer, _page, _catalog)
 from .teacher_reports import api_diagnose, api_feedback, diagnose_page, feedback_page
 
 
@@ -58,10 +58,10 @@ def _schwierige_sets(db, webroot, klasse: str) -> list[tuple[float, dict]]:
     return out
 
 
-def _schwierige_html(db, app, klasse: str, typ: str) -> str:
+def _schwierige_html(db, reader, klasse: str, typ: str) -> str:
     """Abschnitt „Schwierige Übungen dieser Klasse“: Top-Sets nach Erfolgsquote, dazu der
     häufigste Fehlertyp je Set als Link auf die Zuweisung (Messen → Fördern)."""
-    schwere = _schwierige_sets(db, _webroot(app), klasse)
+    schwere = _schwierige_sets(db, reader, klasse)
     if not schwere:
         return ""
     zeilen = []
@@ -93,7 +93,8 @@ def foerder_page(request: Request, app, fehler: str = "", status: int = 200,
         return _leer(app, "Förderung", "/lehrkraft/foerder", klasse)
     typ = (request.query_params.get("typ") or "") if typ is None else typ
     typ = typ if kl.ist_gueltiger_typ(typ) else ""
-    manifest = load_manifest(_webroot(app), klasse)
+    reader = _catalog(app)
+    manifest = reader.manifest_v1(klasse)
     auswahl = kl.manifest_auswahl(manifest)
     parts = ["<h1>Förderung</h1>",
              "<p class='lead'>Fehlertyp oder Nummer der Selbstdiagnose wählen, Übung zuordnen — die Kinder sehen "
@@ -120,7 +121,7 @@ def foerder_page(request: Request, app, fehler: str = "", status: int = 200,
     elif not typ:
         parts.append("<p class='muted'>In dieser Klasse wurden noch keine Fehlertypen gemeldet.</p>")
 
-    parts.append(_schwierige_html(db, app, klasse, typ))
+    parts.append(_schwierige_html(db, reader, klasse, typ))
 
     fb_a = fb.auswertung(db, klasse, manifest)
     fb_top = [m for m in fb_a["materialien"]
@@ -133,7 +134,7 @@ def foerder_page(request: Request, app, fehler: str = "", status: int = 200,
             f"</p><p class='hinweis'>Auswertung: <a href='/lehrkraft/feedback?klasse={quote(klasse)}'>Feedback</a></p>")
 
     if request.query_params.get("cockpit") == "1" and typ:
-        parts.append(_zuweisen_form(db, klasse, typ, auswahl, _cockpit_gruppe(app, klasse, typ)))
+        parts.append(_zuweisen_form(db, klasse, typ, auswahl, _cockpit_gruppe(app, reader, klasse, typ)))
     elif sd.ist_sd_typ(typ):
         parts.append(_zuweisen_form_sd(db, klasse, typ, auswahl, manifest))
     elif fb.ist_fb_typ(typ):
@@ -178,10 +179,10 @@ def foerder_page(request: Request, app, fehler: str = "", status: int = 200,
     return resp
 
 
-def _cockpit_gruppe(app, klasse, typ):
+def _cockpit_gruppe(app, reader, klasse, typ):
     zeitraum = cockpit_zeitraum()
     heute = datetime.fromtimestamp(zeitraum[1], SCHULZEIT).date().isoformat()
-    rows = code_rows(app.state.db, _webroot(app), klasse, zeitraum=zeitraum)
+    rows = code_rows(app.state.db, reader, klasse, zeitraum=zeitraum)
     empfaenger, je_set = [], {}
     for row in rows:
         if row["kind"] != "einzeln" or row["revoked"] or row["expires"] < heute:
@@ -324,7 +325,8 @@ async def foerder_post(request: Request, app):
     wahl = str(form.get("item") or "")
     if wahl == "andere" or not wahl:
         wahl = str(form.get("item_andere") or "")
-    auswahl = kl.manifest_auswahl(load_manifest(_webroot(app), klasse))
+    reader = _catalog(app)
+    auswahl = kl.manifest_auswahl(reader.manifest_v1(klasse))
     item = auswahl["items"].get(wahl)
     if not item:
         return foerder_page(request, app, "Bitte eine Übung oder ein Arbeitsblatt auswählen.", status=400,
@@ -335,7 +337,7 @@ async def foerder_post(request: Request, app):
             raise ValueError("Bitte eine veröffentlichte Stunde wählen.")
         empfaenger = None
         if request.query_params.get("cockpit") == "1" or "stand" in form:
-            empfaenger, _, stand = _cockpit_gruppe(app, klasse, typ)
+            empfaenger, _, stand = _cockpit_gruppe(app, reader, klasse, typ)
             if not empfaenger or stand != form.get("stand"):
                 return foerder_page(request, app, "Zielgruppe geändert. Bitte erneut prüfen und bestätigen.",
                                     status=409, klasse=klasse, typ=typ)
@@ -377,10 +379,11 @@ def loesungen_page(request: Request, app) -> HTMLResponse:
     klasse = _klasse_wahl(app, request)
     if klasse not in _klassen(app):
         return _leer(app, "Lösungen", "/lehrkraft/loesungen", klasse)
-    manifest = load_manifest(_webroot(app), klasse)
+    reader = _catalog(app)
+    manifest = reader.manifest_v1(klasse)
     blaetter = kl.loesungsblaetter(manifest)
     freigabe = kl.freigabe_lesen(db, klasse)
-    gesperrt = kl.loesungen_gesperrt(db, _webroot(app), klasse, manifest=manifest)
+    gesperrt = kl.loesungen_gesperrt(db, reader, klasse, manifest=manifest)
     standard = freigabe.get("*") or "sofort"
     parts = ["<h1>Lösungen</h1>",
              "<p class='lead'>Sichtbarkeit der Lösungsblätter: sofort, nach Abgabe der Stunde oder erst "
@@ -425,7 +428,7 @@ async def loesungen_post(request: Request, app):
     klasse = str(form.get("klasse") or "")
     if klasse not in _klassen(app):
         return JSONResponse({"detail": "Unbekannte Klasse."}, status_code=400)
-    bekannt = {b["key"] for b in kl.loesungsblaetter(load_manifest(_webroot(app), klasse))}
+    bekannt = {b["key"] for b in kl.loesungsblaetter(_catalog(app).manifest_v1(klasse))}
     werte = {}
     for name, wert in form.multi_items():
         if not name.startswith("modus:"):
@@ -457,7 +460,7 @@ def hervorheben_page(request: Request, app) -> HTMLResponse:
     klasse = _klasse_wahl(app, request)
     if klasse not in _klassen(app):
         return _leer(app, "Hervorheben", "/lehrkraft/hervorheben", klasse)
-    stunden = kl.stunden_liste(load_manifest(_webroot(app), klasse))
+    stunden = kl.stunden_liste(_catalog(app).manifest_v1(klasse))
     gespeichert = kl.hervorhebung_lesen(db, klasse)
     heute = kl.heute_schule()
     parts = ["<h1>Hervorheben</h1>",
@@ -496,7 +499,7 @@ async def hervorheben_post(request: Request, app):
     klasse = str(form.get("klasse") or "")
     if klasse not in _klassen(app):
         return JSONResponse({"detail": "Unbekannte Klasse."}, status_code=400)
-    bekannt = {s["key"] for s in kl.stunden_liste(load_manifest(_webroot(app), klasse))}
+    bekannt = {s["key"] for s in kl.stunden_liste(_catalog(app).manifest_v1(klasse))}
     werte = {}
     for name, wert in form.multi_items():
         if name.startswith("grund:") and name[len("grund:"):] in bekannt:
@@ -519,4 +522,4 @@ def api_klasse(request: Request, app) -> JSONResponse:
     klasse = request.query_params.get("klasse") or ""
     if klasse not in _klassen(app):
         return JSONResponse({"detail": "Unbekannte Klasse."}, status_code=404)
-    return JSONResponse(kl.einstellungen(app.state.db, _webroot(app), klasse, code_id=None))
+    return JSONResponse(kl.einstellungen(app.state.db, _catalog(app), klasse, code_id=None))

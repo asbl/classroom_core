@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import lti_core
 from .codes import code_for_lti, is_valid_format, verify_code
+from .catalog import classroom_reader
 from .config import school_year
 from .klasse import einstellungen
 from .lti_core import JwksCache, LaunchError, LEARNER, TEACHER, ANONYMOUS, NonceStore, verify_launch, open_sealed, seal
@@ -213,13 +214,12 @@ def register_lti(app: FastAPI, classroom=None) -> None:
         if platform is None:
             return _page("Rückgabe nicht möglich", "<p>Unbekannte Plattform.</p>", status=400)
         from .classroom_basis import ClassroomError, MAX_TITEL
-        positionen_aus_text = classroom.positionen_aus_text
         titel = str(form.get("titel") or "").strip()[:MAX_TITEL]
         pos_werte = [str(p) for p in form.getlist("pos")]
         try:
             if not titel:
                 raise ClassroomError(400, "Titel fehlt.")
-            positionen_aus_text(settings.webroot, "\n".join(pos_werte))   # nur validieren
+            classroom.positionen_aus_text(settings.webroot, "\n".join(pos_werte), reader=classroom_reader(settings))
         except ClassroomError as failure:
             return _page("Rückgabe nicht möglich", f"<p>{html.escape(failure.code)}</p>", status=failure.status)
         ziel = (sealed.hint or settings.base_url).rstrip("/") + "/"
@@ -274,6 +274,6 @@ def register_lti(app: FastAPI, classroom=None) -> None:
                              "kind": who.get("kind") or "einzeln",
                              "school_year": school_year(),
                              # Lehrkraft-Einstellungen über dem Manifest: Förderzuweisungen, Lösungssperren
-                             **einstellungen(app.state.db, settings.webroot, who["klasse"],
+                             **einstellungen(app.state.db, classroom_reader(settings, required=True), who["klasse"],
                                              who["id"], who.get("kind") or "einzeln")},
                             headers={"Cache-Control": "no-store"})

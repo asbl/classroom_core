@@ -8,9 +8,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import diagnose as sd
 from . import feedback as fb
-from .stats import load_manifest, lokalzeit
+from .stats import lokalzeit
 from .teacher_auth import _require
-from .teacher_layout import (_balken, _datum, _e, _filter, _klasse_wahl, _klassen, _leer, _page, _webroot)
+from .teacher_layout import (_balken, _datum, _e, _filter, _klasse_wahl, _klassen, _leer, _page, _catalog)
 
 
 # ---------------------------------------------------------------- Selbstdiagnose
@@ -25,7 +25,7 @@ def _quote_text(g: dict) -> str:
 
 
 def _bogen_wahl(app, request: Request, klasse: str):
-    manifest = load_manifest(_webroot(app), klasse)
+    manifest = _catalog(app).manifest_v1(klasse)
     return manifest, sd.finde_bogen(manifest, request.query_params.get("bogen") or "")
 
 
@@ -115,7 +115,7 @@ def feedback_page(request: Request, app) -> HTMLResponse:
     klasse = _klasse_wahl(app, request)
     if klasse not in _klassen(app):
         return _leer(app, "Feedback", "/lehrkraft/feedback", klasse)
-    a = fb.auswertung(db, klasse, load_manifest(_webroot(app), klasse))
+    a = fb.auswertung(db, klasse, _catalog(app).manifest_v1(klasse))
     parts = ["<h1>Feedback der Kinder</h1>", _filter(app, "/lehrkraft/feedback", klasse)]
     if not a["materialien"]:
         parts.append("<p class='muted'>Noch kein Feedback eingegangen. Auf der Einstiegsseite kann jedes Kind "
@@ -166,4 +166,4 @@ def api_feedback(request: Request, app) -> JSONResponse:
     klasse = request.query_params.get("klasse") or ""
     if klasse not in _klassen(app):
         return JSONResponse({"detail": "Unbekannte Klasse."}, status_code=400)
-    return JSONResponse(fb.auswertung(app.state.db, klasse, load_manifest(_webroot(app), klasse)))
+    return JSONResponse(fb.auswertung(app.state.db, klasse, _catalog(app).manifest_v1(klasse)))

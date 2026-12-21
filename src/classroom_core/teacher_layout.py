@@ -6,7 +6,7 @@ import re
 from fastapi import Request
 from fastapi.responses import HTMLResponse, Response
 
-from .catalog import webroot_reader
+from .catalog import CatalogReader, classroom_reader
 from .stats import klassen_name, lokalzeit, parse_due
 
 CSS = """
@@ -225,13 +225,13 @@ def stylesheet() -> Response:
     return Response(CSS, media_type="text/css")
 
 
-def _webroot(app) -> str:
-    return (app.state.settings and app.state.settings.webroot) or "/webroot"
+def _catalog(app) -> CatalogReader:
+    return classroom_reader(app.state.settings, required=True)
 
 
 def _klassen(app) -> list[str]:
     """Klassen mit veröffentlichtem Inhalt (für Filter und Vorschau), aus dem Inhaltskatalog."""
-    return webroot_reader(_webroot(app)).scopes()
+    return _catalog(app).scopes()
 
 
 def _e(value) -> str:

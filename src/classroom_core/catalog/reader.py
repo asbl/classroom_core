@@ -128,3 +128,49 @@ def webroot_reader(webroot: str | Path) -> WebrootCatalogReader:
         if leser is None:
             leser = _LESER[key] = WebrootCatalogReader(key)
         return leser
+
+
+class CatalogUnavailable(RuntimeError):
+    """Der ausgewählte Stand fehlt. Lernfunktionen dürfen keine leeren Regeln annehmen."""
+
+
+class _ClassroomReader:
+    """Ein Snapshot pro ausgewählter Klasse und Anfrage, ohne Rückfall auf alte Dateien."""
+
+    def __init__(self, settings, *, required=False):
+        from .release import release_reader
+        self.required = required
+        self.webroot = webroot_reader(settings.webroot)
+        self.releases = release_reader(settings.release_root)
+        self.classes = frozenset(settings.catalog_release_classes)
+        self.selected: dict[str, tuple[Catalog, str] | None] = {}
+
+    def scopes(self) -> list[str]:
+        return sorted(set(self.webroot.scopes()) | self.classes)
+
+    def _stand(self, scope: str) -> tuple[Catalog, str] | None:
+        if scope not in self.selected:
+            self.selected[scope] = self.releases.public_class(scope)
+        if self.required and self.selected[scope] is None:
+            raise CatalogUnavailable(scope)
+        return self.selected[scope]
+
+    def catalog(self, scope: str) -> Catalog | None:
+        if scope not in self.classes:
+            return self.webroot.catalog(scope)
+        stand = self._stand(scope)
+        return stand[0] if stand else None
+
+    def manifest_v1(self, scope: str) -> dict | None:
+        if scope not in self.classes:
+            return self.webroot.manifest_v1(scope)
+        stand = self._stand(scope)
+        return json.loads(stand[1]) if stand else None
+
+
+def classroom_reader(settings, *, required=False) -> CatalogReader:
+    """Ein Leser je Anfrage. Lernfunktionen benötigen mit required=True einen gültigen
+    Stand, damit fehlende Releases nicht als leere Lern- oder Freigaberegeln gelten."""
+    if getattr(settings, "catalog_release_classes", ()):
+        return _ClassroomReader(settings, required=required)
+    return webroot_reader(settings.webroot)

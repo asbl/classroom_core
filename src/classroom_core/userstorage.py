@@ -24,7 +24,7 @@ from .codes import is_valid_format, verify_code
 from .config import Settings
 from .diagnose import bogen_key, bogen_werte, finde_bogen, gueltige_werte
 from .catalog.schema_v1 import einsatz_teile
-from .stats import load_manifest
+from .catalog import classroom_reader
 
 KEY_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 MAX_VALUE_BYTES = 16 * 1024
@@ -68,7 +68,7 @@ def _bogen_speichern(settings: Settings, db: sqlite3.Connection, who: dict, body
     alt, neu = body.get("vorher"), body.get("value")
     if (not isinstance(wahl, str) or not wahl or not gueltige_werte(alt) or not gueltige_werte(neu)):
         return JSONResponse({"detail": "Ungültige Einschätzung."}, status_code=400)
-    manifest = load_manifest(settings.webroot, klasse)
+    manifest = classroom_reader(settings, required=True).manifest_v1(klasse)
     bogen = finde_bogen(manifest, wahl)
     if not bogen or neu.keys() - {item["nr"] for item in bogen["items"]}:
         return JSONResponse({"detail": "Der Bogen wurde geändert. Bitte neu laden."}, status_code=409)

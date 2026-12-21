@@ -26,7 +26,7 @@ from .stats import code_rows, fehler_hotspots, klassen_name, lokalzeit, nutzungs
 from .teacher_auth import (_require, _token_ok, einrichten, einrichten_page, login, login_page,
                            logout, zwei_faktor, zwei_faktor_page)
 from .teacher_codes import code_ablauf, code_detail, code_entfernen, codes_form_page, create_codes
-from .teacher_layout import _balken, _e, _klassen, _klassen_query, _page, _typ, _webroot, stylesheet
+from .teacher_layout import _balken, _e, _klassen, _klassen_query, _page, _typ, _catalog, stylesheet
 
 
 def empfehlungen(einzel, klasse):
@@ -95,7 +95,8 @@ def overview(request: Request, app) -> HTMLResponse:
     db: sqlite3.Connection = app.state.db
     zeitraum = cockpit_zeitraum()
     heute = datetime.fromtimestamp(zeitraum[1], SCHULZEIT)
-    rows = code_rows(db, _webroot(app), klasse=klasse, zeitraum=zeitraum)
+    reader = _catalog(app)
+    rows = code_rows(db, reader, klasse=klasse, zeitraum=zeitraum)
     query = _klassen_query(klasse)
     einzel = sum(1 for r in rows if r.get("kind") != "klasse")
     klassen = sum(1 for r in rows if r.get("kind") == "klasse")
@@ -172,10 +173,10 @@ def overview(request: Request, app) -> HTMLResponse:
             f"<td>{last}</td><td>{s['logins']}</td><td>{html.escape(r['expires'])}</td></tr>")
     parts.append("</table></div></details>")
     # Klassenübersicht je Übungsset (Nummer) mit den häufigsten Fehlertypen und Häkchen
-    so = set_overview(db, _webroot(app), klasse)
+    so = set_overview(db, reader, klasse)
     if so:
         from .lernstatistik import analyse_html, material_export, matrix_html
-        analyse = material_export(db, _webroot(app), klasse)
+        analyse = material_export(db, reader, klasse)
         spalten = {(code['klasse'], einsatz): f"{code['klasse']} · {gruppe['datum']} · {gruppe['titel']}"
                    for code in rows if not code['revoked'] for einsatz, gruppe in code['stats']['per_einsatz'].items()}
         matrix = [(code['label'], [code['stats']['per_einsatz'].get(einsatz) if name == code['klasse'] else None
@@ -233,7 +234,7 @@ def export(request: Request, app, fmt: str):
         return denied
     klasse = request.query_params.get("klasse") or None
     db: sqlite3.Connection = app.state.db
-    rows = code_rows(db, _webroot(app), klasse=klasse)
+    rows = code_rows(db, _catalog(app), klasse=klasse)
     if fmt == "json":
         return JSONResponse({"klasse": klasse, "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"), "codes": rows})
     def cell(v):
@@ -266,7 +267,7 @@ def api_uebersicht(request: Request, app) -> JSONResponse:
     if denied:
         return denied
     klasse = request.query_params.get("klasse") or None
-    rows = code_rows(app.state.db, _webroot(app), klasse=klasse)
+    rows = code_rows(app.state.db, _catalog(app), klasse=klasse)
     return JSONResponse({"klasse": klasse,
                          "exported": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                          "codes": rows})
@@ -282,7 +283,7 @@ def api_statistik(request: Request, app, fuer_classroom=False) -> JSONResponse:
         if denied:
             return denied
     # Version/Commit stellt die einbindende Anwendung bereit (FastAPI(version=…), app.state.commit).
-    db, webroot = app.state.db, _webroot(app)
+    db, reader = app.state.db, _catalog(app)
     from .lernstatistik import classroom_export, material_export
     if fuer_classroom or app.state.product == 'classroom':
         if not _token_ok(request, app.state.settings):
@@ -290,8 +291,8 @@ def api_statistik(request: Request, app, fuer_classroom=False) -> JSONResponse:
         statistik = classroom_export(db)
     else:
         statistik = {'klassen': _klassen(app), 'nutzung': nutzungs_stats(db),
-                     'pro_set': set_overview(db, webroot), 'hotspots': fehler_hotspots(db),
-                     **material_export(db, webroot)}
+                     'pro_set': set_overview(db, reader), 'hotspots': fehler_hotspots(db),
+                     **material_export(db, reader)}
     return JSONResponse({
         "instance": {"base_url": str(request.base_url).rstrip('/') if fuer_classroom else app.state.settings.base_url,
                      "product": 'classroom' if fuer_classroom else app.state.product,

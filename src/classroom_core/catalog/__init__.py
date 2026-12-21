@@ -31,7 +31,7 @@ from .model import (
     Section,
     thaw,
 )
-from .reader import CatalogReader, WebrootCatalogReader, webroot_reader
+from .reader import CatalogReader, WebrootCatalogReader, classroom_reader, webroot_reader
 from .release import (
     RELEASE_SCHEMA,
     ReleaseCatalogReader,
@@ -70,6 +70,7 @@ __all__ = [
     "ReleaseValidationError",
     "Section",
     "WebrootCatalogReader",
+    "classroom_reader",
     "conflicts_v1",
     "datei_pfad",
     "from_course_preview",

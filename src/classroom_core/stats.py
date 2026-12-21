@@ -6,7 +6,7 @@ Klassifikation wie in mathe-apps-container engines/grundschule/core/log.js:
   !ok          = falsch (Lösung gezeigt)
   rep == 1     = Wiederholungs-/Zusatzaufgabe danach (rep; rep_ok0 = dann ohne Hilfe gelöst)
 Zeit: Summe data.ms je Aufgabe + first/last ts. due-Vergleich: Event-ts gegen das `due`
-der Stunde aus dem veröffentlichten Manifest (webroot/<klasse>/manifest.json).
+der Stunde aus dem veröffentlichten Klassenkatalog.
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ from __future__ import annotations
 import json
 import math
 from datetime import date, datetime, timedelta
+from os import PathLike
 
-from .catalog.reader import webroot_reader
+from .catalog.reader import CatalogReader, webroot_reader
 from .catalog.schema_v1 import (  # noqa: F401  SCHULZEIT/parse_due: bestehende Importe aus stats
     SCHULZEIT,
     app_stunde,
@@ -50,12 +51,13 @@ def lokalzeit(ts: int, muster: str) -> str:
     return datetime.fromtimestamp(ts, SCHULZEIT).strftime(muster)
 
 
-def load_manifest(webroot, klasse: str) -> dict | None:
+def load_manifest(webroot: str | PathLike | CatalogReader, klasse: str) -> dict | None:
     """Veröffentlichtes Klassenmanifest (Schema 1) über den Inhaltskatalog (ADR 0001).
 
-    Die Klasse wird validiert und der Pfad auf das Webroot beschränkt (Symlinks eingeschlossen).
+    Pfade bleiben für den Altbetrieb und die Paketwerkzeuge unterstützt.
     Jeder Aufruf erhält eine eigene Kopie; Änderungen durch Aufrufer wirken nicht zurück."""
-    return webroot_reader(webroot).manifest_v1(klasse)
+    reader = webroot_reader(webroot) if isinstance(webroot, (str, PathLike)) else webroot
+    return reader.manifest_v1(klasse)
 
 
 def manifest_index(manifest: dict | None) -> dict:
@@ -64,7 +66,9 @@ def manifest_index(manifest: dict | None) -> dict:
     for stunde in (manifest or {}).get("stunden", []) or []:
         sid = stunden_id(stunde)
         for u in stunde.get("uebungen") or []:
-            set_id = u["set"]
+            set_id = u.get("set")
+            if not isinstance(set_id, str) or not set_id:
+                continue
             meta = {"stunde": sid, "due": stunde.get("due"), "pflicht": bool(u.get("pflicht")),
                     "titel": u.get("titel", set_id), "datum": stunde.get("datum") or "",
                     "stundentitel": stunde.get("titel") or ""}

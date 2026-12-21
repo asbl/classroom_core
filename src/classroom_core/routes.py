@@ -1,4 +1,7 @@
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from .catalog.reader import CatalogUnavailable
 
 
 def register_learning_routes(app: FastAPI) -> None:
@@ -16,6 +19,16 @@ def register_learning_routes(app: FastAPI) -> None:
         @app.post("/api/releases/{scope}/rollback")
         async def release_rollback(request: Request, scope: str):
             return await release_api.rollback(request, app.state.settings, scope)
+
+    @app.exception_handler(CatalogUnavailable)
+    async def unavailable(request: Request, error: CatalogUnavailable):
+        return JSONResponse({"detail": "Klasseninhalte vorübergehend nicht verfügbar."},
+                            status_code=503, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/stats")
+    async def stats_get(request: Request):
+        from .appstats import get_stats
+        return await get_stats(request, app.state.settings, app.state.db)
 
     @app.post("/api/events")
     async def events(request: Request):

@@ -131,6 +131,7 @@ class Settings:
     # Plugins (JSON-Liste) und Entwicklerschalter für private Adressen/HTTP (nur Tests).
     plugin_directory_url: str = ""
     plugin_allow_private: bool = False
+    catalog_release_classes: tuple[str, ...] = ()
 
     @property
     def database(self) -> Path:
@@ -181,6 +182,11 @@ class Settings:
         product = configured_product()
         if product != 'legacy' and _env('OM_EXTRA_BASE_URLS'):
             raise RuntimeError('Getrennte Instanzen erlauben keine zusätzlichen Domains')
+        selection = _env("OM_CATALOG_RELEASE_CLASSES").strip()
+        classes = tuple(part.strip() for part in selection.split(",")) if selection else ()
+        if classes and (product != "classroom" or len(set(classes)) != len(classes)
+                        or any(not re.fullmatch(r"klasse-[0-9]{2}", name) for name in classes)):
+            raise RuntimeError("OM_CATALOG_RELEASE_CLASSES benötigt eindeutige Klassen auf Classroom")
         default_url = DEFAULT_BASE_URL
         spiele_fern_url = _env('OM_SPIELE_FERN_URL').rstrip('/')
         spiele_fern_code = _env('OM_SPIELE_FERN_CODE')
@@ -209,6 +215,7 @@ class Settings:
                 raise RuntimeError('HTTP für OM_PLUGIN_DIRECTORY_URL ist nur auf Loopback erlaubt')
         settings = cls(
             product=product,
+            catalog_release_classes=classes,
             base_url=(_env("OM_BASE_URL") or default_url).rstrip("/"),
             extra_base_urls=tuple(u.strip().rstrip("/") for u in _env("OM_EXTRA_BASE_URLS").split(",") if u.strip()),
             data_dir=Path(_env("OM_DATA_DIR") or "/data"),

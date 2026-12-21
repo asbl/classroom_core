@@ -176,6 +176,15 @@ Release-View-MVP oben ist bewusst unabhängig davon und trifft keine dieser Ents
    Kapitel `016-abstrakte-klassen` mit sechs H5P-Paketen ebenso. Ein vollständiger Kurs bleibt
    wegen des 256-MiB-Uploadlimits offen; ebenso die timer-/server-seitige Backup-Einbindung und
    der Golden Master der vollständigen echten Kursansicht. Am Server wurden keine Daten verändert.
+   Der Pilot lässt sich über `OM_CATALOG_RELEASE_CLASSES` für einzelne Klassen aktivieren.
+   `classroom_reader` bindet je Anfrage und ausgewählter Klasse den geprüften öffentlichen
+   Klassenimport. Bei fehlendem Stand entfallen die betreffenden Karten. Abhängige
+   Lernfunktionen antworten mit HTTP 503. Verwendet wird der aktive Release des Scopes,
+   unabhängig vom Versionsstand einzelner Materialansichten. App-Statistik,
+   Lernstandszuordnung, Diagnose, Förderung, Feedback und Lösungsregeln verwenden
+   dieselbe Auswahl. Der Player liest die ausgelieferten App-Dateien weiterhin im Webroot.
+   Private Materialvorschauen dürfen einzelne geprüfte JPEG-Vorschaubilder sichtbarer
+   Materialien mit Leserecht abrufen. Öffentliche Gliederungen bleiben dateifrei.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).
 6. View-Bindung der Domains, Rückbau der Altpfade. Weiter offen; das Release-View-MVP ersetzt keine Domainumstellung.
 

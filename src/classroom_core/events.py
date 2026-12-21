@@ -11,7 +11,7 @@ z. B. ihr Build-Hash). Fehlt es oder ist es ungültig, wird die Version aus dem 
 aufgelöst (Publish trägt dort je Übung `v` = sha256[:16] der App-Datei ein). So landen Zeit- und
 Erfolgsdaten jedes Events unter der App-Version, zu der die Übung gehört — wird die App
 überarbeitet und neu publiziert, beginnen die Statistiken unter der neuen Version
-(app/appstats.py wertet nur die laut Manifest aktuelle Version aus).
+(appstats.py wertet nur die laut Manifest aktuelle Version aus).
 """
 
 from __future__ import annotations
@@ -28,8 +28,10 @@ from .codes import is_valid_format, verify_code
 from .diagnose import gueltiges_event as diagnose_gueltig
 from .feedback import gueltiges_event as feedback_gueltig
 from .config import Settings
-from .catalog.schema_v1 import app_stunde, einsatz_teile, stunden_aliasse, stunden_id
-from .stats import load_manifest
+from .appstats import set_versionen
+from .catalog import classroom_reader
+from .catalog.schema_v1 import einsatz_teile
+from .stats import manifest_index
 
 ALLOWED_TYPES = {"task", "round", "session", "open", "diagnose", "feedback"}   # diagnose: Selbstdiagnose (app/diagnose.py), feedback: Material-Feedback (app/feedback.py)
 MAX_EVENTS = 1000
@@ -46,19 +48,10 @@ def gueltige_version(v) -> str | None:
 def versionskarte(settings: Settings, klasse: str) -> dict[tuple[str, str], str]:
     """{(Stundenangabe, set_id): App-Version} aus dem veröffentlichten Manifest (uebungen[].v).
     Stundenangabe kann id, datum oder die stunde aus der App-URL sein — wie in stats.manifest_index."""
-    manifest = load_manifest(settings.webroot, klasse)
-    karte: dict[tuple[str, str], str] = {}
-    for stunde in (manifest or {}).get("stunden", []) or []:
-        sid = stunden_id(stunde)
-        for u in stunde.get("uebungen") or []:
-            set_id = u.get("set")
-            if not isinstance(set_id, str) or not set_id:
-                continue
-            v = str(u.get("v") or "")
-            for angabe in {sid, str(stunde.get("datum") or ""), app_stunde(str(u.get("url") or "")),
-                           *stunden_aliasse(stunde)}:
-                karte[(angabe, set_id)] = v
-    return karte
+    manifest = classroom_reader(settings, required=True).manifest_v1(klasse)
+    versions = set_versionen(manifest)
+    return {(alias, key): versions[(meta["stunde"], key)]
+            for (alias, key), meta in manifest_index(manifest).items()}
 
 
 def _valid_event(e) -> bool:

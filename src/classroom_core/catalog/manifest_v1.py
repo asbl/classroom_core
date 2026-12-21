@@ -259,6 +259,23 @@ def from_manifest_v1(manifest: Any, scope: str) -> Catalog:
                    legacy_v1={"derived_ids": aufbau.derived, "overrides": aufbau.overrides})
 
 
+def exercise_thumbnails(catalog: Catalog) -> set[str]:
+    """Lokale Bilder gehören zum Einsatz, da Modus und Stufe je App variieren."""
+    paths = set()
+    for ref in catalog.placement_refs():
+        if ref.section.slug != "uebungen":
+            continue
+        thumb = ref.placement.attrs.get("thumb")
+        if thumb is None or thumb == "":
+            continue
+        if not isinstance(thumb, str):
+            raise ValueError("Ungültiges Übungsvorschaubild.")
+        path = webroot_pfad(thumb, catalog.scope)
+        if path is not None:
+            paths.add(path)
+    return paths
+
+
 def normalize_paths_for_release(catalog: Catalog) -> Catalog:
     """Normalisiert Dateipfade und bewahrt die Schema-1-Quellpfade in `legacy_v1`.
 
@@ -308,6 +325,9 @@ def normalize_paths_for_release(catalog: Catalog) -> Catalog:
                 "entry": entry,
                 "artifact_hash": artifact_hash,
             }
+    # Historische Releases enthalten die Bild-URLs, aber noch keine Bilddateien.
+    if exercise_thumbnails(catalog):
+        legacy["exercise_thumbnails"] = True
     if source_paths or "source_paths" in legacy:
         legacy["source_paths"] = source_paths
         raw["legacy_v1"] = legacy

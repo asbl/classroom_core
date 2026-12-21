@@ -54,6 +54,18 @@ class ClassroomError(Exception):
         self.code = code
 
 
+def position_url(pos: dict) -> str:
+    """Klassenpfad für Player und Auftrag, ohne die Zuordnungen des Quellmanifests."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit
+    u = pos["url"].lstrip("/")
+    if not u.startswith(pos["klasse"] + "/"):
+        u = f"{pos['klasse']}/{u}"
+    url = urlsplit("/" + u)
+    params = [(key, value) for key, value in parse_qsl(url.query, keep_blank_values=True)
+              if key not in {"set", "stunde"}]
+    return url._replace(query=urlencode(params)).geturl()
+
+
 # ---------------------------------------------------------------- Beitrittscode
 
 def generate_join_code() -> str:

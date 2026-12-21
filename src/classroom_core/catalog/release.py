@@ -22,6 +22,7 @@ import zipfile
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote
@@ -29,7 +30,8 @@ from urllib.parse import unquote
 from pydantic import ValidationError
 
 from .course_preview import from_course_preview
-from .manifest_v1 import to_manifest_v1
+from .manifest_v1 import exercise_thumbnails, from_manifest_v1, normalize_paths_for_release, to_manifest_v1
+from .schema_v1 import pruefe_manifest_v1
 from .model import Catalog, thaw
 
 LOG = logging.getLogger(__name__)
@@ -280,6 +282,17 @@ def _envelope(raw: Any, scope: str) -> _Envelope:
                                and artifacts[file.href].sha256 == version.sha256]
                     if len(matches) != 1:
                         raise ReleaseValidationError("sha256 ohne eindeutige hash-passende Datei.")
+    if catalog.legacy_v1 and "exercise_thumbnails" in catalog.legacy_v1:
+        if catalog.legacy_v1["exercise_thumbnails"] is not True:
+            raise ReleaseValidationError("Ungültige Kennzeichnung der Übungsvorschaubilder.")
+        try:
+            thumbnails = exercise_thumbnails(catalog)
+        except ValueError as error:
+            raise ReleaseValidationError("Ungültiges Übungsvorschaubild.") from error
+        for path in thumbnails:
+            if _href(path, "Übungsvorschaubild") != path:
+                raise ReleaseValidationError("Übungsvorschaubilder müssen kanonische Pfade haben.")
+            required.add(path)
     if set(artifacts) != required:
         missing = sorted(required - set(artifacts))
         extra = sorted(set(artifacts) - required)
@@ -693,6 +706,27 @@ class _ReaderStand:
     record: ReleaseRecord | None
     manifest_text: str | None
 
+    @cached_property
+    def public_class(self) -> tuple[Catalog, str] | None:
+        """Nur verlustfrei importierte öffentliche Klassenpakete dürfen in die Übungsauswahl."""
+        if self.record is None or self.manifest_text is None:
+            return None
+        record = self.record
+        try:
+            manifest = pruefe_manifest_v1(json.loads(self.manifest_text), record.scope, record.artifacts)
+            # Die Rückprojektion alleine verliert u.a. visibility und hidden.
+            imported = normalize_paths_for_release(from_manifest_v1(manifest, record.scope))
+            if (imported == record.catalog
+                    and all(path.startswith(record.scope + "/") for path in record.artifacts)
+                    and all(imported.items[ref.placement.material_id].player == "lernapp"
+                            for ref in imported.placement_refs() if ref.section.slug == "uebungen")):
+                return record.catalog, self.manifest_text
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            LOG.warning("Klassenrelease %s nicht für den Katalog geeignet: %s", record.scope, error)
+            return None
+        LOG.warning("Klassenrelease %s weicht vom öffentlichen Importformat ab.", record.scope)
+        return None
+
 
 class ReleaseCatalogReader:
     """CatalogReader für den aktiven Stand des Release-Bestands."""
@@ -741,7 +775,7 @@ class ReleaseCatalogReader:
                 manifest_text = None
                 if record is not None and not any(c.kind == "course" for c in record.catalog.collections):
                     manifest_text = json.dumps(to_manifest_v1(record.catalog), ensure_ascii=False)
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
                 LOG.warning("Release %s nicht lesbar: %s", scope, error)
                 record, manifest_text = None, None
             try:
@@ -757,6 +791,10 @@ class ReleaseCatalogReader:
             return stand
         LOG.warning("Release-Status %s ändert sich fortlaufend.", scope)
         return None
+
+    def public_class(self, scope: str) -> tuple[Catalog, str] | None:
+        stand = self._stand(scope)
+        return stand.public_class if stand else None
 
     def catalog(self, scope: str) -> Catalog | None:
         stand = self._stand(scope)

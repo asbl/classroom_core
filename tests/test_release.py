@@ -613,3 +613,149 @@ def test_http_limits_und_fehler_ohne_serverpfade(tmp_path, monkeypatch):
         assert response.status_code == 500
         assert response.json() == {"detail": "Release-Bestand ist nicht lesbar."}
         assert str(tmp_path) not in response.text
+
+
+def test_vorschaubilder_pro_einsatz_und_historische_releases(tmp_path):
+    scope = "klasse-05"
+    manifest = {"schema": 1, "klasse": scope, "stunden": [{
+        "datum": "2026-12-01", "uebungen": [
+            {"set": str(i), "url": f"/klasse-05/apps/m5_mal.html?set={i}",
+             "app": "m5_mal.html", "thumb": thumb}
+            for i, thumb in enumerate(("a.jpg", "/klasse-05/b.jpg?v=2", "a.jpg", "https://example.org/c.jpg"))
+        ],
+    }]}
+    catalog = normalize_paths_for_release(from_manifest_v1(manifest, scope))
+    assert normalize_paths_for_release(catalog) == catalog
+    assert to_manifest_v1(catalog) == manifest
+    raw = json.loads(catalog.model_dump_json(by_alias=True))
+    store = ReleaseStore(tmp_path / "store")
+
+    def archive(*bilder):
+        names = ["klasse-05/apps/m5_mal.html", *bilder]
+        meta = {"schema": "classroom.release/1", "scope": scope, "catalog": raw,
+                "artifacts": {name: {"sha256": _sha(DATA), "bytes": len(DATA)} for name in names}}
+        return _write_zip(tmp_path / "release.zip", "release.json", meta,
+                          [(f"files/{name}", DATA) for name in names])
+
+    with pytest.raises(ReleaseValidationError, match="fehlend=.*b.jpg"):
+        store.publish(scope, archive("klasse-05/a.jpg"), expected="-")
+    with pytest.raises(ReleaseValidationError, match="extra=.*c.jpg"):
+        store.publish(scope, archive("klasse-05/a.jpg", "klasse-05/b.jpg", "klasse-05/c.jpg"), expected="-")
+    current = store.publish(scope, archive("klasse-05/a.jpg", "klasse-05/b.jpg"), expected="-")
+    assert ReleaseCatalogReader(store).manifest_v1(scope) == manifest
+    del raw["legacy_v1"]["exercise_thumbnails"]
+    store.publish(scope, archive(), expected=current["release_id"])
+    assert ReleaseCatalogReader(store).manifest_v1(scope) == manifest
+
+
+@pytest.mark.parametrize("selection", ["klasse-05,klasse-05", "kurse", "klasse-05,", "*", "klasse-5"])
+def test_ungueltige_katalogauswahl(monkeypatch, selection):
+    for key in ("CODE_PEPPER", "TEACHER_PASSWORD_HASH", "PUBLISH_KEY"):
+        monkeypatch.setenv(key, "test")
+    monkeypatch.setenv("OM_PRODUCT", "classroom")
+    monkeypatch.setenv("OM_CATALOG_RELEASE_CLASSES", selection)
+    with pytest.raises(RuntimeError, match="OM_CATALOG_RELEASE_CLASSES"):
+        Settings.from_env()
+
+
+def test_lernstand_bei_quellenwechsel_und_rollback(tmp_path):
+    from contextlib import closing
+    from dataclasses import replace
+    import bcrypt
+    from classroom_core import db, klasse, stats
+    from classroom_core.catalog import classroom_reader
+    from classroom_core.codes import create_code
+    from classroom_core.lti import register_lti
+
+    app, settings = _http_app(tmp_path)
+    register_lti(app)
+    settings = replace(settings, teacher_password_hash=bcrypt.hashpw(b"test", bcrypt.gensalt(4)).decode())
+    app.state.settings = settings
+    scope = "klasse-05"
+    folder = tmp_path / "webroot" / scope
+    folder.mkdir(parents=True)
+    store = ReleaseStore(settings.release_root)
+
+    def publish(data, expected):
+        revision = _sha(data)[:16]
+        manifest = {"schema": 1, "klasse": scope, "stunden": [{
+            "datum": "2026-12-01", "id": "neu", "id_alt": ["alt"], "titel": "Brüche",
+            "material": [{"name": "bogen", "titel": "Selbsttest", "kind": "worksheet", "pdf": "ab.pdf",
+                          "diagnose": [{"nr": "1", "text": "Teilen"}]},
+                         {"name": "antwort", "kind": "loesung", "pdf": "loesung.pdf", "zu": "bogen"}],
+            "uebungen": [{"set": "eins", "titel": "Nr. 1 Teilen", "v": revision,
+                          "url": "/klasse-05/apps/a.html?set=eins&stunde=neu"}],
+        }]}
+        catalog = normalize_paths_for_release(from_manifest_v1(manifest, scope))
+        files = {"klasse-05/ab.pdf": b"ab", "klasse-05/loesung.pdf": b"loesung", "klasse-05/apps/a.html": data}
+        raw = {"schema": "classroom.release/1", "scope": scope,
+               "catalog": json.loads(catalog.model_dump_json(by_alias=True)),
+               "artifacts": {k: {"sha256": _sha(v), "bytes": len(v)} for k, v in files.items()}}
+        archive = _write_zip(tmp_path / "stand.zip", "release.json", raw,
+                             [(f"files/{k}", v) for k, v in files.items()])
+        return store.publish(scope, archive, expected=expected)["release_id"], manifest
+
+    first, source = publish(b"eins", "-")
+    path = folder / "manifest.json"
+    path.write_text(json.dumps(source))
+    with closing(db.connect(settings.database)) as conn, TestClient(app, base_url=settings.base_url) as client:
+        app.state.db = conn
+        code = create_code(conn, klasse=scope, lerngruppe="Gruppe", pepper=settings.code_pepper, expires="2099-12-31")
+        headers = {"X-Code": code}
+        event = {"id": "task1", "v": 1, "type": "task", "ts": 1700000000, "stunde": "alt", "set": "eins",
+                 "data": {"ok": True, "ms": 1000}}
+        assert client.post("/api/events", headers=headers, json={"events": [event]}).json()["accepted"] == 1
+        for key, value in [("done", {"om:alt:eins": {"stars": 2}}),
+                           ("diagnose", {"klasse-05|alt|bogen": {"1": "ueben"}})]:
+            assert client.put("/api/userstorage", headers=headers, json={"key": key, "value": value}).status_code == 200
+        klasse.freigabe_speichern(conn, scope, {"2026-12-01|antwort": "gesperrt"})
+        klasse.foerder_anlegen(conn, scope, "alt", {"url": "/klasse-05/apps/a.html?set=eins&stunde=alt"},
+                               "Wiederholen", "", "alle")
+        before = client.get("/api/whoami", headers=headers).json()
+        assert before["loesungen_gesperrt"]["2026-12-01|antwort"]["modus"] == "gesperrt"
+        assert "stunde=neu" in before["foerder"][0]["url"]
+        assert client.post("/lehrkraft/login", json={"password": "test"}).status_code == 200
+        assert client.get("/api/stats", headers=headers).json()["sets"]["om:neu:eins"]["n"] == 1
+
+        # Bei einem Konflikt hat nur der ausgewählte Release Gültigkeit.
+        path.write_text(json.dumps({"schema": 1, "stunden": []}))
+        app.state.settings = replace(settings, catalog_release_classes=(scope,))
+        assert client.get("/api/whoami", headers=headers).json() == before
+        assert "Nr. 1 Teilen" in client.get("/lehrkraft/foerder?klasse=klasse-05&typ=TEILEN").text
+        assert "Selbsttest" in client.get("/lehrkraft/api/diagnose?klasse=klasse-05").text
+        change = {"key": "diagnose", "bogen": "alt|bogen", "vorher": {"1": "ueben"}, "value": {"1": "ok"}}
+        assert client.patch("/api/userstorage", headers=headers, json=change).status_code == 200
+        assert client.patch("/api/userstorage", headers=headers, json=change).status_code == 409
+        saved = client.get("/api/userstorage", headers=headers).json()["items"]
+        assert saved["diagnose"]["klasse-05|neu|bogen|erst"] == {"1": "ueben"}
+        assert stats.done_einsaetze(saved["done"], stats.manifest_index(source)) == {"om:neu:eins": {"stars": 2}}
+        reader = classroom_reader(app.state.settings, required=True)
+        assert reader.manifest_v1(scope) == source
+        second, _ = publish(b"zwei", first)
+        assert reader.manifest_v1(scope) == source
+        assert client.get("/api/stats", headers=headers).json()["sets"] == {}
+        assert client.post("/api/events", headers=headers, json={"events": [dict(event, id="task2")]}).status_code == 200
+        assert client.get("/api/stats", headers=headers).json()["sets"]["om:neu:eins"]["v"] == _sha(b"zwei")[:16]
+        assert store.state(scope)["current"] == second
+        store.rollback(scope, first)
+        assert client.get("/api/stats", headers=headers).json()["sets"]["om:neu:eins"]["v"] == _sha(b"eins")[:16]
+        assert client.get("/api/userstorage", headers=headers).json()["items"] == saved
+        (settings.release_root / scope / "state.json").unlink()
+        for endpoint in ("/api/whoami", "/api/stats", "/lehrkraft/api/klasse?klasse=klasse-05"):
+            assert client.get(endpoint, headers=headers).status_code == 503
+        assert client.patch("/api/userstorage", headers=headers, json=change).status_code == 503
+        assert client.post("/api/events", headers=headers, json={"events": [dict(event, id="task3")]}).status_code == 503
+        assert conn.execute("SELECT COUNT(*) FROM events WHERE type='task'").fetchone()[0] == 2
+        assert client.get("/api/userstorage", headers=headers).json()["items"] == saved
+
+
+def test_versionskarte_ignoriert_mehrdeutige_altangaben(tmp_path):
+    from classroom_core.events import versionskarte
+    _, settings = _http_app(tmp_path)
+    folder = tmp_path / "webroot" / "klasse-05"
+    folder.mkdir(parents=True)
+    stunden = [{"datum": "2026-12-01", "id": name, "id_alt": ["frueher"],
+                "uebungen": [{"set": "eins", "url": "/klasse-05/apps/a.html", "v": name}]}
+               for name in ("erste", "zweite")]
+    (folder / "manifest.json").write_text(json.dumps({"schema": 1, "stunden": stunden}))
+    assert versionskarte(settings, "klasse-05") == {("erste", "eins"): "erste", ("zweite", "eins"): "zweite"}

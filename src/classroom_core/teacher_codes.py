@@ -8,9 +8,9 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 
 from . import codes
-from .stats import done_einsaetze, done_marks, err_codes, load_manifest, lokalzeit, manifest_index, task_stats
+from .stats import done_einsaetze, done_marks, err_codes, lokalzeit, manifest_index, task_stats
 from .teacher_auth import _require
-from .teacher_layout import _e, _klassen_query, _page, _typ, _webroot
+from .teacher_layout import _e, _klassen_query, _page, _typ, _catalog
 
 CODES_FORM = """
       <h1>Codes erzeugen</h1>
@@ -117,7 +117,8 @@ def _code_detail(app, code_id: int, fehler: str = "", hinweis: str = "", status:
                      " WHERE id = ?", (code_id,)).fetchone()
     if not row:
         return HTMLResponse(_page("Code", "<p>Unbekannter Code.</p>"), status_code=404)
-    mindex = manifest_index(load_manifest(_webroot(app), row[2]))
+    manifest = _catalog(app).manifest_v1(row[2])
+    mindex = manifest_index(manifest)
     # Stats über ALLE Events des Codes; angezeigt werden nur die letzten 500.
     all_task_rows = db.execute(
         "SELECT ts, set_id, stunde, data FROM events WHERE code_id = ? AND type = 'task'", (code_id,)).fetchall()
@@ -149,7 +150,7 @@ def _code_detail(app, code_id: int, fehler: str = "", hinweis: str = "", status:
                      f"<td>{_e(haekchen)}</td></tr>")
     parts.append("</table></div>")   # Sets-Tabelle schließen
     if row[6] != "klasse":
-        parts.append(_selbstdiagnose(app, row))
+        parts.append(_selbstdiagnose(app, row, manifest))
     # xAPI (interaktive H5P-Inhalte): „welcher Code was bearbeitet hat“
     xrows = db.execute(
         "SELECT received, verb, object_id, success, score_scaled, completion FROM xapi_statements"
@@ -195,10 +196,10 @@ def _wert_text(wert: str) -> str:
     return "Übe ich noch" if wert == "ueben" else "Kann ich" if wert == "ok" else "—"
 
 
-def _selbstdiagnose(app, row) -> str:
+def _selbstdiagnose(app, row, manifest) -> str:
     """Selbsteinschätzung des Schülercodes je Bogen neben dem Ergebnis der Übungen zu jeder Nummer."""
     from . import diagnose as sd
-    boegen = sd.fuer_code(app.state.db, row[2], load_manifest(_webroot(app), row[2]), row[0])
+    boegen = sd.fuer_code(app.state.db, row[2], manifest, row[0])
     out = []
     for b in boegen:
         zeilen = "".join(

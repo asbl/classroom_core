@@ -141,8 +141,13 @@ Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was v
    Zip-Slip, Symlinks, idempotenten Publish, zweiten Release, Rollback, Reader-Cache, Auth,
    Preconditions und Limits ab. Ein temporärer Kreuz-Repository-Pilot von echtem
    `export_course_preview()` über HTTP bis zum Reader bestätigt Katalogwerte und Paketbytes.
-   Noch offen: Backup/Wiederherstellung des Release-Bestands, Golden Master der echten
-   Kursansicht sowie Pilotklasse und kontrollierter Pilotkurs auf einer Testinstanz.
+   `release_backup.py` ergänzt ein je Scope konsistentes Backup der vollständigen History und
+   einen geprüften Restore ausschließlich in ein neues Release-Wurzelverzeichnis; SQLite bleibt
+   ein separater Sicherungsweg. Neun Tests decken Roundtrip, History, Manipulationsfälle und
+   einen provisionierten Testinstanz-Piloten mit HTTP-Publish vor und nach dem Restore ab.
+   Synthetische Klassen- und Kursdaten behalten dabei Manifeste beziehungsweise Katalogwerte
+   und Artefaktbytes. Noch offen: die timer- oder server-seitige Backup-Einbindung, Golden
+   Master der echten Kursansicht sowie Pilotklasse und Pilotkurs mit dem echten Produktivbestand.
 5. Lernlaufzeit, Identität und Datenmigration (nach den offenen Entscheidungen).
 6. View-Bindung der Domains, Rückbau der Altpfade.
 

@@ -610,7 +610,13 @@ class ReleaseStore:
     @staticmethod
     def _verify_artifacts(release_dir: Path, artifacts: dict[str, Artifact]) -> None:
         root = release_dir / "files"
-        if root.is_symlink() or not root.is_dir():
+        if root.is_symlink():
+            raise ReleaseStateError("Release-Artefakte enthalten einen Symlink.")
+        if not root.exists():
+            if artifacts:
+                raise ReleaseStateError("Release-Artefakte fehlen.")
+            return
+        if not root.is_dir():
             raise ReleaseStateError("Release-Artefakte fehlen.")
         actual: set[str] = set()
         for path in root.rglob("*"):

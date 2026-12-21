@@ -116,9 +116,27 @@ Nur bei `OM_PRODUCT=classroom` registriert [release.py](src/classroom_core/relea
 `X-Release-Previous` (`-` oder bisherige Release-ID) sowie
 `POST /api/releases/{scope}/rollback` mit optionalem `{"release_id": "…"}`. Der Upload ist auf
 256 MiB begrenzt; ZIP-, Metadaten- und Artefaktlimits werden zusätzlich beim Entpacken geprüft.
-Die Endpunkte deployen nichts und führen keinen Paketcode aus. Backup/Wiederherstellung des
-Release-Bestands sowie Pilotklasse und kontrollierter Pilotkurs auf einer Testinstanz bleiben
-eigene Schritte.
+Die Endpunkte deployen nichts und führen keinen Paketcode aus.
+
+**Backup und Restore:** [release_backup.py](src/classroom_core/release_backup.py) sichert alle
+Scopes mit vollständiger History in ein ZIP mit SHA-256 und Bytegröße je Datei. Beim Backup wird
+jeder Scope gesperrt und samt Artefakten validiert; das Ergebnis ist je Scope konsistent, nicht
+ein globaler Zeitpunkt über alle Scopes. Der Restore prüft ZIP-Pfade, Hashes und den gesamten
+Release-Bestand und akzeptiert ausschließlich ein neues Zielverzeichnis:
+
+```sh
+python -m classroom_core.backup /geschuetzt/backup                 # SQLite, separat
+python -m classroom_core.release_backup backup /geschuetzt/backup
+python -m classroom_core.release_backup restore \
+  /geschuetzt/backup/releases-ZEITSTEMPEL.zip /neues/data/releases
+```
+
+Das Restore-Ziel `…/releases` darf noch nicht existieren. Datenbank und Releases müssen für eine
+echte Instanz gemeinsam aus demselben Wartungsfenster wiederhergestellt werden. Die Archive
+ersetzen nicht die separat geschützte Sicherung der Secrets. Sie können nicht öffentliche Inhalte
+enthalten und bleiben deshalb schutzbedürftig. Synthetische Klassen- und Kurs-Piloten auf einer provisionierten Testinstanz
+sind in `tests/test_release_backup.py` automatisiert; ein Pilot mit dem echten Produktivbestand
+bleibt ein separater Schritt.
 
 ## Paketstruktur `classroom_core.player`
 

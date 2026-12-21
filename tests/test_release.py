@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import stat
 import warnings
 import zipfile
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 
 import classroom_core.catalog.release as release_module
 import classroom_core.release as release_http
-from classroom_core.catalog import from_course_preview, from_manifest_v1
+from classroom_core.catalog import Catalog, from_course_preview, from_manifest_v1
 from classroom_core.config import Settings
 from classroom_core.routes import register_learning_routes
 from classroom_core.catalog.release import (
@@ -342,6 +343,33 @@ def test_kanonische_metadaten_haben_eigenes_limit(tmp_path, monkeypatch):
     with pytest.raises(ReleaseTooLargeError, match="Kanonische Release-Metadaten"):
         limited.publish("kurse", archive, expected="-")
     assert limited.state("kurse")["current"] is None
+
+
+def test_release_ohne_artefakte_bleibt_lesbar(tmp_path):
+    catalog = Catalog(scope="klasse-05")
+    raw = {
+        "schema": "classroom.release/1",
+        "scope": "klasse-05",
+        "catalog": json.loads(catalog.model_dump_json(by_alias=True)),
+        "artifacts": {},
+    }
+    archive = tmp_path / "empty.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("release.json", json.dumps(raw))
+    store = ReleaseStore(tmp_path / "releases")
+    published = store.publish("klasse-05", archive, expected="-")
+    assert store.read_release("klasse-05").catalog == catalog
+    assert ReleaseCatalogReader(store).manifest_v1("klasse-05") == {"schema": 1, "stunden": []}
+    assert published["current"] == published["release_id"]
+
+
+def test_fehlende_artefakte_werden_weiterhin_abgelehnt(tmp_path):
+    store = ReleaseStore(tmp_path / "releases")
+    published = store.publish("kurse", _course_zip(tmp_path / "course.zip"), expected="-")
+    release_dir = tmp_path / "releases" / "kurse" / "releases" / published["release_id"]
+    shutil.rmtree(release_dir / "files")
+    with pytest.raises(ReleaseStateError, match="Release-Artefakte fehlen"):
+        store.read_release("kurse")
 
 
 # --- HTTP-Schicht -------------------------------------------------------------------------

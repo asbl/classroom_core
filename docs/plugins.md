@@ -9,6 +9,24 @@ Kommunikation läuft über HTTPS von Server zu Server.
 - Oberfläche: `classroom_frontend/classroom_plugins.py`, Routen unter `/classroom/plugins`
 - DB: Tabelle `classroom_plugins` (Migration 6 in `classroom_core/db.py`)
 
+## Kompatible lokale Adapter
+
+Das Remote-Protokoll bleibt unverändert. Fachspezifische Integrationen liegen zusätzlich
+hinter versionierten lokalen Verträgen in `classroom_core/plugin_adapters/` und
+`classroom_frontend/plugin_adapters/`:
+
+- `player/`: Legacy-Lernapps und H5P/xAPI hinter der Player-Registry.
+- `course_import/`: Kursformate hinter `CourseImporter`; der H5P-Export bleibt in
+  `h5p_courses/plugin_adapters/classroom_catalog.py` standalone.
+- `lti/`: Moodle-Routen im Core sowie NRPS, Deep Linking und LTI-Beitritt im Frontend.
+- `statistics/`: lesender Export `classroom.statistics/1` mit Vertragsheader und
+  Datenschutzvalidierung; Trendaggregation bleibt im separaten `om-statistik`.
+- `dungeonmaster.py` und `live_spiele.py`: fachliche Karten-, Status- und Spiellogik.
+
+Die bisherigen Modulnamen und `register_lti` bleiben als Kompatibilitätswrapper beziehungsweise
+Aliase erhalten. Identität, Rechte, Katalog/Releases, Eventvalidierung, Dedup und Speicherung
+bleiben im Core.
+
 ## Protokoll `classroom.plugin/1`
 
 ### Manifest (öffentlich, ohne Token)

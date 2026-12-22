@@ -169,3 +169,25 @@ def test_migration_10_erhaelt_oeffentliche_ansicht_und_freigabe(tmp_path, monkey
             VALUES (7, 'course', 'Kurs', 'oop', ?, '2026', '2026')""", ("b" * 64,))
         assert cursor.lastrowid > 12
         assert not new.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_migration_12_trennt_veroeffentlichung_und_stabile_public_id(tmp_path, monkeypatch):
+    path = tmp_path / "v11.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:11])
+        with closing(db.connect(path)) as old, old:
+            old.execute("""INSERT INTO classroom_lehrer(id, username, passwort_hash, created)
+                           VALUES (7, 'bestand', 'x', '2026')""")
+            old.execute("""INSERT INTO classroom_views
+                (id, lehrer_id, kind, name, scope, release_id, created, updated, public_id)
+                VALUES (12, 7, 'material', 'Öffentlich', 'klasse-05', ?, '2026', '2026', 'link')""",
+                       ("a" * 64,))
+            old.execute("""INSERT INTO classroom_views
+                (id, lehrer_id, kind, name, scope, release_id, created, updated)
+                VALUES (13, 7, 'material', 'Entwurf', 'klasse-06', ?, '2026', '2026')""",
+                       ("b" * 64,))
+    with closing(db.connect(path)) as new:
+        assert new.execute(
+            "SELECT id, public_id, published FROM classroom_views ORDER BY id").fetchall() == [
+                (12, "link", 1), (13, None, 0),
+            ]

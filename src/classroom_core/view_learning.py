@@ -9,12 +9,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from .catalog.manifest_v1 import display_item_for_placement, placement_v1, to_manifest_v1
 from .catalog.model import thaw
 from .catalog.release import ReleaseNotFoundError, ReleaseStateError
-from .catalog.schema_v1 import einsatz_key
+from .catalog.schema_v1 import einsatz_key, einsatz_teile
 from .diagnose import (boegen as diagnose_boegen, bogen_key, bogen_werte, gueltige_werte,
                        gueltiges_event as diagnose_event_gueltig)
 from .feedback import gueltiges_event as feedback_event_gueltig
 from .klasse import hervorgehoben, loesungen_gesperrt
-from .userstorage import save_diagnosis, view_diagnose
+from .userstorage import save_diagnosis, save_view_result, view_diagnose
 from .view_releases import _selection, read_artifact, read_jpeg
 from .view_rules import apply_rules, entries
 
@@ -148,7 +148,9 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
         target = _target(catalog, ref)
         if target:
             href, query, progress = target
-            actions[key] = {"token": handle, "query": query, "progress": progress}
+            version = catalog.version_of(ref.placement)
+            actions[key] = {"token": handle, "query": query, "progress": progress,
+                            "version": version.revision or version.version}
             targets[handle] = href
         if item.category not in ("material", "support") or not isinstance(name, str) or not name:
             continue
@@ -231,7 +233,9 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
                 if operation == "bild" and candidate.get("thumbnail") in images:
                     return read_jpeg(directory, selected, *images[candidate["thumbnail"]])
                 if operation == "stand" and action["progress"]:
-                    return action["progress"]
+                    stunde, set_id = einsatz_teile(action["progress"])
+                    return {"key": action["progress"], "stunde": stunde, "set_id": set_id,
+                            "version": action.get("version", "")}
                 if operation != ("app" if action["progress"] else "pdf"):
                     raise ReleaseNotFoundError("Material nicht verfügbar.")
                 href = targets[token]
@@ -242,17 +246,53 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
     raise ReleaseNotFoundError("Material nicht verfügbar.")
 
 
+def _insert_event(db, code_id, event):
+    db.execute(
+        "INSERT OR IGNORE INTO events(event_id, code_id, ts, received, type, set_id, stunde, version, data)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (event["id"], code_id, event["ts"], event["received"], event["type"], event["set_id"],
+         event["stunde"], event["version"], json.dumps(event["data"], ensure_ascii=False)))
+
+
+def _event(who, event_type, *, event_id=None, set_id=None, stunde=None, version="", data=None):
+    now = datetime.now(timezone.utc)
+    return {"id": event_id or uuid.uuid4().hex, "ts": int(now.timestamp()),
+            "received": now.isoformat(timespec="seconds"), "type": event_type,
+            "set_id": set_id, "stunde": stunde or None, "version": version,
+            "data": data or {}}
+
+
+def complete_session(db, who):
+    """Eine autorisiert geöffnete Lernübersicht als Sitzung zählen."""
+    with db:
+        _insert_event(db, who["id"], _event(who, "session", data={"kind": "start"}))
+
+
+def complete_round(db, who, command, result, event_id=None):
+    """Runde und optional den Einzelcode-Lernstand atomar speichern."""
+    event = _event(who, "round", event_id=event_id, set_id=command["set_id"],
+                   stunde=command["stunde"], version=command["version"],
+                   data={key: result[key] for key in ("stars", "correct", "total", "withHelp", "durationMs")
+                         if key in result})
+    result["ts"] = event["ts"]
+
+    def write():
+        _insert_event(db, who["id"], event)
+
+    if who["kind"] == "einzeln":
+        return save_view_result(db, who["id"], command["key"], result, write=write)
+    with db:
+        write()
+    return result
+
+
 def complete_learning_action(db, who, operation, command):
     """Nach der erneuten View-/Code-Prüfung genau eine autorisierte Lernaktion speichern."""
     if operation == "diagnose" and command["storage"]:
         return {"ok": True, **save_diagnosis(db, who, command["bogen"], command["vorher"], command["werte"])}
-    now = datetime.now(timezone.utc)
     with db:
-        db.execute(
-            "INSERT INTO events(event_id, code_id, ts, received, type, set_id, stunde, version, data)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
-            (uuid.uuid4().hex, who["id"], int(now.timestamp()), now.isoformat(timespec="seconds"),
-             operation, None, command["stunde"], "", json.dumps(command["data"], ensure_ascii=False)))
+        _insert_event(db, who["id"], _event(
+            who, operation, stunde=command["stunde"], data=command["data"]))
     result = {"ok": True}
     if operation == "diagnose":
         result["value"] = command["werte"]

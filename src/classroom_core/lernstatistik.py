@@ -51,7 +51,8 @@ def material_export(db, webroot, klasse=None):
                 continue
             if key not in gruppen:
                 gruppe = gruppe_fuer({'klasse': name, 'stunde': sid, 'set': nummer, 'v': version})
-                gruppe.update(titel=meta.get('titel', nummer), zeitbasis='Aufgabe', wiederholungen=0)
+                gruppe.update(titel=meta.get('titel', nummer), zeitbasis='Aufgabe', wiederholungen=0,
+                              event_art='task', aufgaben_art='task_events')
                 for feld in ('codes', 'erledigt', 'runden'):
                     del gruppe[feld]
                 if (sid, nummer) in zuordnung:
@@ -72,6 +73,23 @@ def material_export(db, webroot, klasse=None):
                 gruppe['zeit_n'] += 1
                 gruppe['zeiten'].append(dauer)
     return {'versionen': [kennzahlen(gruppe) for gruppe in gruppen.values()], 'feedback': stimmen}
+
+
+def material_statistik(db, reader, klasse=None):
+    """Codebasierte Materialstatistik mit getrennten Task- und Rundengruppen."""
+    from .stats import fehler_hotspots, nutzungs_stats, round_overview, set_overview
+
+    sql = 'SELECT DISTINCT klasse FROM codes WHERE revoked=0'
+    params: list = []
+    if klasse:
+        sql += ' AND klasse=?'
+        params.append(klasse)
+    klassen = sorted(row[0] for row in db.execute(sql, params))
+    pro_set = set_overview(db, reader, klasse)
+    pro_set.extend(round_overview(db, reader, klasse))
+    return {'klassen': klassen, 'nutzung': nutzungs_stats(db, klasse),
+            'pro_set': pro_set, 'hotspots': fehler_hotspots(db, klasse),
+            **material_export(db, reader, klasse)}
 
 
 def bewertung(positiv, negativ):
@@ -146,6 +164,8 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         gruppe['titel'] = positionen[pos]['titel'] if lokal else gruppe['set_id']
         gruppe['feedback'] = bewertung(stimmen[pos]['hilfreich'], stimmen[pos]['nicht-hilfreich'])
         gruppe['zeitbasis'] = 'Rundenmittel je Aufgabe'
+        gruppe['event_art'] = 'round'
+        gruppe['aufgaben_art'] = 'aus_runden'
         paare = [reihe for (_, index), reihe in verlauf.items() if index == pos and len(reihe) > 1]
         gruppe['vergleich_n'] = len(paare)
         gruppe['entwicklung_pp'] = (round(100 * sum(reihe[-1] - reihe[0] for reihe in paare) / len(paare), 1)
@@ -170,14 +190,25 @@ def classroom_export(db):
     daten = [(heute - timedelta(days=offset)).isoformat() for offset in reversed(range(14))]
     aktive = db.execute('SELECT count(DISTINCT pseudonym_id) FROM classroom_runden WHERE erstellt>=?',
                         ((datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec='seconds'),)).fetchone()[0]
+    runden_tage = Counter()
+    for (zeit,) in db.execute('SELECT erstellt FROM classroom_runden'):
+        try:
+            tag = datetime.fromisoformat(zeit).astimezone(SCHULZEIT).date().isoformat()
+        except ValueError:
+            continue
+        runden_tage[tag] += 1
     return {'klassen': sorted({gruppe['klasse'] for gruppe in gruppen}), 'pro_set': gruppen,
             'feedback': [{key: gruppe[key] for key in ('klasse', 'stunde', 'set_id', 'einsatz', 'version')}
                          | gruppe['feedback'] for gruppe in gruppen if gruppe['feedback']['gesamt']],
             'hotspots': fehler.most_common(8),
             'nutzung': {'codes': db.execute('SELECT count(*) FROM classroom_pseudonyme').fetchone()[0],
-                        'aktive_7d': aktive, 'logins': None, 'aufgaben': sum(tage.values()),
+                        'aktive_7d': aktive, 'logins': None, 'sessions': None,
+                        'runden': sum(runden_tage.values()), 'aufgaben': sum(tage.values()),
                         'ok0': sum(gruppe['ok0'] for gruppe in gruppen),
-                        'pro_tag': [{'datum': tag, 'aufgaben': tage[tag], 'logins': None} for tag in daten]}}
+                        'code_art': 'pseudonyme', 'aktivitaet': 'runden',
+                        'aufgaben_art': 'aus_runden',
+                        'pro_tag': [{'datum': tag, 'aufgaben': tage[tag], 'logins': None,
+                                     'runden': runden_tage[tag]} for tag in daten]}}
 
 
 def matrix_html(titel, zeilen):

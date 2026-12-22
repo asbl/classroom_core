@@ -112,6 +112,10 @@ Release-Views für Material und Kurse:
   keine IDs, Pfade, URLs, Hashes, Legacy-Daten, Gruppenangaben, Datei-Downloads oder Paketinhalte aus.
 - Nicht enthalten sind Kurseditor, Lerngruppen, Lernstände, automatische Domainumstellung und Rückbau der Altpfade.
 
+**Nachtrag zu Migration 12:** Die öffentliche UUID bleibt beim Zurückziehen nun erhalten.
+Erneutes Veröffentlichen stellt denselben Link und eine konfigurierte Domainbindung wieder her;
+die oben beschriebene dauerhafte Invalidierung durch Zurückziehen wird damit ersetzt.
+
 ## Offene Entscheidungen
 
 Diese Punkte sind noch nicht entschieden. Bis dahin wird nichts umgesetzt, was von ihnen abhängt. Das

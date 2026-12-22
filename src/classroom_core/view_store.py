@@ -12,7 +12,8 @@ from .catalog.release import RELEASE_ID_RE, SCOPE_RE
 
 MAX_VIEW_NAME = 120
 KINDS = frozenset({"material", "course"})
-_FELDER = "id, lehrer_id, kind, name, scope, release_id, created, updated, public_id, revision, rules, follow_release"
+_FELDER = ("id, lehrer_id, kind, name, scope, release_id, created, updated, public_id, published, "
+           "revision, rules, follow_release")
 
 
 class ViewError(ValueError):
@@ -30,6 +31,7 @@ class ClassroomView:
     created: str
     updated: str
     public_id: str | None
+    published: bool
     revision: int
     rules: ViewRules = ViewRules()
     follow_release: bool = False
@@ -71,7 +73,13 @@ def _release(value: str) -> str:
 
 
 def _view(row: tuple | None) -> ClassroomView | None:
-    return ClassroomView(*row[:-2], ViewRules.model_validate_json(row[-2]), bool(row[-1])) if row else None
+    if not row:
+        return None
+    return ClassroomView(
+        id=row[0], owner_id=row[1], kind=row[2], name=row[3], scope=row[4], release_id=row[5],
+        created=row[6], updated=row[7], public_id=row[8], published=bool(row[9]), revision=row[10],
+        rules=ViewRules.model_validate_json(row[11]), follow_release=bool(row[12]),
+    )
 
 
 def create_view(db: sqlite3.Connection, *, owner_id: int, kind: str, name: str, scope: str,
@@ -195,7 +203,7 @@ def grant_access(db, admin_id, username, kind, scope, permission):
             db.execute("""INSERT INTO classroom_view_access(lehrer_id, kind, scope, permission)
                 VALUES (?,?,?,?) ON CONFLICT(lehrer_id, kind, scope)
                 DO UPDATE SET permission=excluded.permission""", (*params, permission))
-        db.execute("""UPDATE classroom_views SET public_id=CASE WHEN ?='publish' THEN public_id END,
+        db.execute("""UPDATE classroom_views SET published=CASE WHEN ?='publish' THEN published ELSE 0 END,
             updated=?, revision=revision+1 WHERE lehrer_id=? AND kind=? AND scope=?""",
             (permission, _jetzt(), *params))
 
@@ -203,19 +211,20 @@ def grant_access(db, admin_id, username, kind, scope, permission):
 def set_public(db, view, publish):
     if not permitted(db, view.owner_id, view.kind, view.scope, "publish" if publish else "manage"):
         raise ViewError("Berechtigung fehlt.")
+    public_id = view.public_id or (str(uuid4()) if publish else None)
     with db:
-        value = "coalesce(public_id, ?)" if publish else "NULL"
-        params = (str(uuid4()),) if publish else ()
-        result = db.execute(f"""UPDATE classroom_views SET public_id={value}, updated=?, revision=revision+1
+        result = db.execute("""UPDATE classroom_views SET public_id=?, published=?, updated=?, revision=revision+1
             WHERE id=? AND lehrer_id=? AND scope=? AND kind=? AND release_id=? AND revision=?""",
-            (*params, _jetzt(), view.id, view.owner_id, view.scope, view.kind, view.release_id, view.revision))
+            (public_id, int(publish), _jetzt(), view.id, view.owner_id, view.scope, view.kind,
+             view.release_id, view.revision))
         if not result.rowcount:
             raise ViewError("View wurde inzwischen geändert.")
 
 
 def public_view(db, kind, public_id):
-    view = _view(db.execute(f"SELECT {_FELDER} FROM classroom_views WHERE kind=? AND public_id=?",
-                            (kind, public_id)).fetchone())
+    view = _view(db.execute(
+        f"SELECT {_FELDER} FROM classroom_views WHERE kind=? AND public_id=? AND published=1",
+        (kind, public_id)).fetchone())
     if view and permitted(db, view.owner_id, kind, view.scope, "publish"):
         return view
     return None

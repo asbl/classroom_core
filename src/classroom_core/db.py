@@ -417,8 +417,16 @@ def _migration_11(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE classroom_views ADD COLUMN follow_release INTEGER NOT NULL DEFAULT 0")
 
 
+def _migration_12(db: sqlite3.Connection) -> None:
+    """Öffentliche UUID stabil halten und die aktuelle Sichtbarkeit getrennt speichern."""
+    if "published" in _spalten(db, "classroom_views"):
+        return
+    db.execute("ALTER TABLE classroom_views ADD COLUMN published INTEGER NOT NULL DEFAULT 0")
+    db.execute("UPDATE classroom_views SET published=1 WHERE public_id IS NOT NULL")
+
+
 MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
-              _migration_7, _migration_8, _migration_9, _migration_10, _migration_11)
+              _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

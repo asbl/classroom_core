@@ -12,7 +12,9 @@ from classroom_core.view_store import (
     get_view,
     grant_access,
     list_views,
+    public_view,
     rename_view,
+    set_public,
     set_view_release,
 )
 
@@ -120,3 +122,24 @@ def test_view_split_gehoert_zur_classroom(tmp_path, monkeypatch):
                             if product == "classroom" else [])
     with closing(instances.readonly(legacy.database)) as database:
         assert database.execute("SELECT count(*) FROM classroom_views").fetchone() == (1,)
+
+
+def test_zurueckziehen_und_erneutes_veroeffentlichen_behaelt_domainbindung(tmp_path):
+    with closing(_datenbank(tmp_path)) as database:
+        view = create_view(database, owner_id=1, kind="material", name="Klasse",
+                           scope="klasse-05", release_id=RELEASE_A)
+        set_public(database, view, True)
+        published = public_view(database, "material", get_view(database, view.id).public_id)
+        assert published is not None and published.published
+        public_id = published.public_id
+
+        set_public(database, published, False)
+        withdrawn = get_view(database, view.id)
+        assert withdrawn.public_id == public_id
+        assert not withdrawn.published
+        assert public_view(database, "material", public_id) is None
+
+        set_public(database, withdrawn, True)
+        republished = public_view(database, "material", public_id)
+        assert republished is not None
+        assert republished.public_id == public_id and republished.published

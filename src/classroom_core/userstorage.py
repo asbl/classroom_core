@@ -199,8 +199,8 @@ def view_diagnose(db, code_id):
     return value if isinstance(value, dict) else {}
 
 
-def save_view_result(db, code_id, key, result):
-    """Einen Einsatz ergänzen, ohne alte oder parallele Ergebnisse zu überschreiben."""
+def save_view_result(db, code_id, key, result, *, write=None):
+    """Einen Einsatz ergänzen; ``write`` läuft in derselben Transaktion."""
     db.execute("BEGIN IMMEDIATE")
     with db:
         previous = view_done(db, code_id)
@@ -209,4 +209,6 @@ def save_view_result(db, code_id, key, result):
         if len(raw.encode()) > MAX_DONE_BYTES:
             raise ValueError("Fortschrittsspeicher voll.")
         _speichern(db, code_id, "done", raw)
+        if write is not None:
+            write()
         return merged[key]

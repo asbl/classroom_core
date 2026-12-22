@@ -3,14 +3,14 @@
 Endpunkte (registriert in routes.py, nur auf dem Classroom-Host):
 
 - POST /api/player/attempts  {pos, href} -> Launch. Der Host löst das Material über
-  den Katalog (catalog.material_fuer_href) aus dem Webroot auf — der href muss zur
+  die Player-Registry (resolve_material) aus dem Webroot auf — der href muss zur
   Position des Auftrags passen —, autorisiert den Versuch gegen das cr-Ticket und
   vergibt die attempt_id.
 - POST /api/player/events    {attempt_id, events: [...]} — fertige Vertrags-Events.
 - POST /api/player/legacy    {attempt_id, messages: [...]} — Roh-Nachrichten der
-  bestehenden Apps, via player.legacy übersetzt.
+  bestehenden Apps, über den registrierten Legacy-Adapter übersetzt.
 - POST /api/player/xapi     {attempt_id, statements: [...]} — H5P-xAPI-Statements,
-  nur für Versuche mit Player `h5p`, via player.xapi übersetzt.
+  nur für Versuche mit Player `h5p`, über den registrierten xAPI-Adapter übersetzt.
 
 Alle Batches: Strukturprüfung über accept_event, Größenlimit pro Nachricht,
 Dedup über (attempt_id, event_id). Auth: Bearer cr-Ticket; ein Versuch gehört dem
@@ -27,10 +27,8 @@ from urllib.parse import urlsplit
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from .catalog import material_fuer_href
+from ..plugin_adapters.player import resolve_material, translate_with
 from .contract import Activity, Launch, Material, accept_event
-from .legacy import translate_legacy
-from .xapi import PLAYER_H5P, translate_xapi
 from ..classroom_basis import (
     SECURITY_HEADERS,
     ClassroomError,
@@ -116,7 +114,7 @@ async def post_attempt(request: Request, settings, db: sqlite3.Connection) -> JS
         return JSONResponse({"detail": "href passt nicht zur Position des Auftrags."}, status_code=400,
                             headers=SECURITY_HEADERS)
     version = str(position.get("v") or "1")
-    material = material_fuer_href(settings.webroot, target.path, version=version)
+    material = resolve_material(settings.webroot, target.path, version=version)
     if material is None:
         return JSONResponse({"detail": "href ist kein Katalog-Material."}, status_code=400,
                             headers=SECURITY_HEADERS)
@@ -231,12 +229,25 @@ async def post_events(request: Request, settings, db: sqlite3.Connection) -> JSO
     return await _post_batch(request, settings, db, "events", lambda raw, _aid: [raw])
 
 
+async def _post_adapter(request: Request, settings, db: sqlite3.Connection,
+                        name: str, key: str,
+                        player_check: Callable[[Launch], bool] | None = None) -> JSONResponse:
+    """Reicht einen Batch an den aktuell registrierten Formatadapter weiter."""
+    return await _post_batch(
+        request, settings, db, key,
+        lambda raw, attempt_id: translate_with(name, raw, attempt_id),
+        player_check=player_check,
+    )
+
+
 async def post_legacy(request: Request, settings, db: sqlite3.Connection) -> JSONResponse:
-    """POST /api/player/legacy — Roh-Nachrichten bestehender Apps (via player.legacy übersetzt)."""
-    return await _post_batch(request, settings, db, "messages", translate_legacy)
+    """POST /api/player/legacy — Kompatibilitätsroute für den Legacy-Adapter."""
+    return await _post_adapter(request, settings, db, "lernapp", "messages")
 
 
 async def post_xapi(request: Request, settings, db: sqlite3.Connection) -> JSONResponse:
-    """POST /api/player/xapi — H5P-xAPI-Statements (nur Player `h5p`, via player.xapi übersetzt)."""
-    return await _post_batch(request, settings, db, "statements", translate_xapi,
-                             player_check=lambda launch: launch.material.player == PLAYER_H5P)
+    """POST /api/player/xapi — Kompatibilitätsroute für den H5P-Adapter."""
+    return await _post_adapter(
+        request, settings, db, "h5p", "statements",
+        player_check=lambda launch: launch.material.player == "h5p",
+    )

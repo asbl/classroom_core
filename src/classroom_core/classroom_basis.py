@@ -160,13 +160,13 @@ def lti_system_lehrer(db: sqlite3.Connection, issuer: str, deployment_id: str) -
     """System-Konto je Moodle-Einsatz (iss|deployment) für Deep-Linking-Aufträge, die
     ohne Classroom-Login entstehen. bcrypt gegen '!' schlägt immer fehl — nie einloggbar."""
     username = "lti:" + hashlib.sha256(f"{issuer}\x1f{deployment_id}".encode()).hexdigest()[:16]
-    row = db.execute("SELECT id FROM classroom_lehrer WHERE username = ?", (username,)).fetchone()
-    if row:
-        return row[0]
-    cur = db.execute("INSERT INTO classroom_lehrer(username, passwort_hash, rolle, created, aktiv)"
-                     " VALUES (?,?, 'lti', ?, 1)",
-                     (username, "!", datetime.now(timezone.utc).isoformat(timespec="seconds")))
-    db.commit()
+    with db:
+        row = db.execute("SELECT id FROM classroom_lehrer WHERE username = ?", (username,)).fetchone()
+        if row:
+            return row[0]
+        cur = db.execute("INSERT INTO classroom_lehrer(username, passwort_hash, rolle, created, aktiv)"
+                         " VALUES (?,?, 'lti', ?, 1)",
+                         (username, "!", datetime.now(timezone.utc).isoformat(timespec="seconds")))
     return cur.lastrowid
 
 
@@ -179,15 +179,15 @@ def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int
     code = generate_join_code()
     for _ in range(100):
         try:
-            cur = db.execute(
-                "INSERT INTO classroom_auftraege(lehrer_id, code_hash, titel, modus, positionen, expires, created,"
-                " lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (lehrer_id, hash_join_code(code, settings.code_pepper), titel, modus,
-                 json.dumps(positionen, ensure_ascii=False), expires,
-                 datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url))
-            db.commit()
+            with db:
+                cur = db.execute(
+                    "INSERT INTO classroom_auftraege(lehrer_id, code_hash, titel, modus, positionen, expires, created,"
+                    " lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (lehrer_id, hash_join_code(code, settings.code_pepper), titel, modus,
+                     json.dumps(positionen, ensure_ascii=False), expires,
+                     datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                     lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url))
             break
         except sqlite3.IntegrityError:
             if lti_ref:
@@ -225,10 +225,10 @@ def get_auftrag_by_lti_ref(db: sqlite3.Connection, lti_ref: str) -> dict | None:
 def setze_lti_kontext(db: sqlite3.Connection, auftrag_id: int, *, context: str | None,
                      memberships_url: str | None) -> None:
     """Kurs-Kontext und NRPS-Endpunkt am Deep-Linking-Auftrag aktualisieren (nur URLs/IDs)."""
-    db.execute("UPDATE classroom_auftraege SET lti_context = COALESCE(?, lti_context),"
-               " lti_memberships_url = COALESCE(?, lti_memberships_url) WHERE id = ?",
-               (context, memberships_url, auftrag_id))
-    db.commit()
+    with db:
+        db.execute("UPDATE classroom_auftraege SET lti_context = COALESCE(?, lti_context),"
+                   " lti_memberships_url = COALESCE(?, lti_memberships_url) WHERE id = ?",
+                   (context, memberships_url, auftrag_id))
 
 
 def list_auftraege(db: sqlite3.Connection, lehrer_id: int) -> list[dict]:
@@ -250,8 +250,8 @@ def _auftrag_row(row) -> dict:
 
 def delete_auftrag(db: sqlite3.Connection, auftrag_id: int) -> bool:
     # ON DELETE CASCADE (foreign_keys=ON in db.connect) löscht Pseudonyme + Fortschritt.
-    cur = db.execute("DELETE FROM classroom_auftraege WHERE id = ?", (auftrag_id,))
-    db.commit()
+    with db:
+        cur = db.execute("DELETE FROM classroom_auftraege WHERE id = ?", (auftrag_id,))
     return cur.rowcount > 0
 
 
@@ -259,9 +259,9 @@ def rotate_code(db: sqlite3.Connection, settings: Settings, auftrag_id: int) -> 
     code = generate_join_code()
     for _ in range(100):
         try:
-            db.execute("UPDATE classroom_auftraege SET code_hash = ? WHERE id = ?",
-                       (hash_join_code(code, settings.code_pepper), auftrag_id))
-            db.commit()
+            with db:
+                db.execute("UPDATE classroom_auftraege SET code_hash = ? WHERE id = ?",
+                           (hash_join_code(code, settings.code_pepper), auftrag_id))
             return code
         except sqlite3.IntegrityError:
             code = generate_join_code()
@@ -271,15 +271,15 @@ def rotate_code(db: sqlite3.Connection, settings: Settings, auftrag_id: int) -> 
 # ---------------------------------------------------------------- Pseudonyme + Fortschritt
 
 def upsert_pseudonym(db: sqlite3.Connection, auftrag_id: int, pseudonym: str, quelle: str) -> int:
-    row = db.execute("SELECT id FROM classroom_pseudonyme WHERE auftrag_id = ? AND pseudonym = ? AND quelle = ?",
-                     (auftrag_id, pseudonym, quelle)).fetchone()
-    if row:
-        return row[0]
-    cur = db.execute("INSERT INTO classroom_pseudonyme(auftrag_id, pseudonym, quelle, created)"
-                     " VALUES (?,?,?,?)",
-                     (auftrag_id, pseudonym, quelle,
-                      datetime.now(timezone.utc).isoformat(timespec="seconds")))
-    db.commit()
+    with db:
+        row = db.execute("SELECT id FROM classroom_pseudonyme WHERE auftrag_id = ? AND pseudonym = ? AND quelle = ?",
+                         (auftrag_id, pseudonym, quelle)).fetchone()
+        if row:
+            return row[0]
+        cur = db.execute("INSERT INTO classroom_pseudonyme(auftrag_id, pseudonym, quelle, created)"
+                         " VALUES (?,?,?,?)",
+                         (auftrag_id, pseudonym, quelle,
+                          datetime.now(timezone.utc).isoformat(timespec="seconds")))
     return cur.lastrowid
 
 

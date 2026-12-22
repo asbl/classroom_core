@@ -75,7 +75,6 @@ def save_diagnosis(db: sqlite3.Connection, who: dict, bogen: dict | None, alt: d
     if not bogen or neu.keys() - {item["nr"] for item in bogen["items"]}:
         raise DiagnoseError("Der Bogen wurde geändert. Bitte neu laden.")
     key = bogen_key(klasse, bogen)
-    db.execute("BEGIN IMMEDIATE")
     with db:
         row = db.execute("SELECT value FROM user_storage WHERE code_id = ? AND key = 'diagnose'", (who["id"],)).fetchone()
         try:
@@ -173,8 +172,6 @@ async def put_storage(request: Request, settings: Settings, db: sqlite3.Connecti
     limit = MAX_DONE_BYTES if key == "done" else MAX_VALUE_BYTES
     if len(raw.encode()) > limit:
         return JSONResponse({"detail": f"value zu groß (max. {limit // 1024} KiB)."}, status_code=400)
-    if key in ("diagnose", "done"):
-        db.execute("BEGIN IMMEDIATE")
     with db:
         if key == "diagnose":
             bisher = _bisheriger_wert(db, who["id"], key)
@@ -201,7 +198,6 @@ def view_diagnose(db, code_id):
 
 def save_view_result(db, code_id, key, result, *, write=None):
     """Einen Einsatz ergänzen; ``write`` läuft in derselben Transaktion."""
-    db.execute("BEGIN IMMEDIATE")
     with db:
         previous = view_done(db, code_id)
         merged = _done_verbinden(previous, {**previous, key: result})

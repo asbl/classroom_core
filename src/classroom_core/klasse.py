@@ -176,8 +176,8 @@ def foerder_liste(db: sqlite3.Connection, klasse: str) -> list[dict]:
 
 
 def foerder_entfernen(db: sqlite3.Connection, foerder_id: int) -> bool:
-    cur = db.execute("DELETE FROM foerder WHERE id = ?", (foerder_id,))
-    db.commit()
+    with db:
+        cur = db.execute("DELETE FROM foerder WHERE id = ?", (foerder_id,))
     return cur.rowcount > 0
 
 
@@ -249,17 +249,18 @@ def freigabe_speichern(db: sqlite3.Connection, klasse: str, werte: dict[str, str
     """werte: {'*': modus, '<datum>|<name>': modus oder '' (= Standard der Klasse)}."""
     if not KLASSE_RE.match(klasse):
         raise ValueError("Unbekannte Klasse.")
-    for blatt, modus in werte.items():
-        if blatt != "*" and not re.match(r"^\d{4}-\d{2}-\d{2}\|.{1,200}$", blatt):
-            raise ValueError("Ungültiges Blatt.")
-        if modus and modus not in MODI:
-            raise ValueError("Ungültige Einstellung.")
-        if not modus or (blatt == "*" and modus == "sofort"):
-            db.execute("DELETE FROM loesung_freigabe WHERE klasse = ? AND blatt = ?", (klasse, blatt))
-        else:
-            db.execute("INSERT INTO loesung_freigabe (klasse, blatt, modus) VALUES (?, ?, ?)"
-                       " ON CONFLICT (klasse, blatt) DO UPDATE SET modus = excluded.modus", (klasse, blatt, modus))
-    db.commit()
+    with db:
+        for blatt, modus in werte.items():
+            if blatt != "*" and not re.match(r"^\d{4}-\d{2}-\d{2}\|.{1,200}$", blatt):
+                raise ValueError("Ungültiges Blatt.")
+            if modus and modus not in MODI:
+                raise ValueError("Ungültige Einstellung.")
+            if not modus or (blatt == "*" and modus == "sofort"):
+                db.execute("DELETE FROM loesung_freigabe WHERE klasse = ? AND blatt = ?", (klasse, blatt))
+            else:
+                db.execute("INSERT INTO loesung_freigabe (klasse, blatt, modus) VALUES (?, ?, ?)"
+                           " ON CONFLICT (klasse, blatt) DO UPDATE SET modus = excluded.modus",
+                           (klasse, blatt, modus))
 
 
 def loesungsblaetter(manifest: dict | None) -> list[dict]:
@@ -332,20 +333,20 @@ def hervorhebung_speichern(db: sqlite3.Connection, klasse: str, werte: dict[str,
     """werte: {'<datum>|<einheit>': (grund oder '' = aus, bis 'YYYY-MM-DD' oder '')}."""
     if not KLASSE_RE.match(klasse):
         raise ValueError("Unbekannte Klasse.")
-    for stunde, (grund, bis) in werte.items():
-        if not re.match(r"^\d{4}-\d{2}-\d{2}\|.{0,300}$", stunde):
-            raise ValueError("Ungültige Stunde.")
-        if grund and grund not in GRUENDE:
-            raise ValueError("Ungültiger Grund.")
-        if bis and not DATUM_RE.match(bis):
-            raise ValueError("Ungültiges Datum.")
-        if not grund:
-            db.execute("DELETE FROM hervorhebung WHERE klasse = ? AND stunde = ?", (klasse, stunde))
-        else:
-            db.execute("INSERT INTO hervorhebung (klasse, stunde, grund, bis) VALUES (?, ?, ?, ?)"
-                       " ON CONFLICT (klasse, stunde) DO UPDATE SET grund = excluded.grund, bis = excluded.bis",
-                       (klasse, stunde, grund, bis or None))
-    db.commit()
+    with db:
+        for stunde, (grund, bis) in werte.items():
+            if not re.match(r"^\d{4}-\d{2}-\d{2}\|.{0,300}$", stunde):
+                raise ValueError("Ungültige Stunde.")
+            if grund and grund not in GRUENDE:
+                raise ValueError("Ungültiger Grund.")
+            if bis and not DATUM_RE.match(bis):
+                raise ValueError("Ungültiges Datum.")
+            if not grund:
+                db.execute("DELETE FROM hervorhebung WHERE klasse = ? AND stunde = ?", (klasse, stunde))
+            else:
+                db.execute("INSERT INTO hervorhebung (klasse, stunde, grund, bis) VALUES (?, ?, ?, ?)"
+                           " ON CONFLICT (klasse, stunde) DO UPDATE SET grund = excluded.grund, bis = excluded.bis",
+                           (klasse, stunde, grund, bis or None))
 
 
 def heute_schule() -> str:

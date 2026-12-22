@@ -8,6 +8,7 @@ ie als Moodle-`sub`.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 SCHEMA = """
@@ -174,6 +175,112 @@ CREATE TABLE IF NOT EXISTS classroom_einladungen (
 """
 
 DB_NAME = "online-material.sqlite3"
+
+
+class SynchronizedConnection(sqlite3.Connection):
+    """Serialisiert Statements und Transaktionen über Event-Loop- und Threadpool-Grenzen.
+
+    Einzelne Statements laufen im Autocommit. ``with db`` beginnt eine sofortige
+    Transaktion und hält die Sperre bis zum Commit oder Rollback.
+    """
+
+    def __init__(self, *args, **kwargs):
+        self._db_lock = threading.RLock()
+        self._local = threading.local()
+        super().__init__(*args, **kwargs)
+
+    def _context_depth(self) -> int:
+        return getattr(self._local, "context", 0)
+
+    def _release_transaction_lock(self) -> None:
+        if getattr(self._local, "transaction", False):
+            self._local.transaction = False
+            self._db_lock.release()
+
+    def _begin(self) -> None:
+        if not self.in_transaction:
+            super().execute("BEGIN IMMEDIATE")
+
+    def _run(self, method, *args):
+        self._db_lock.acquire()
+        keep_lock = False
+        try:
+            if self._context_depth():
+                self._begin()
+            cursor = method(*args)
+            if self.in_transaction and not self._context_depth() \
+                    and not getattr(self._local, "transaction", False):
+                self._local.transaction = True
+                keep_lock = True
+            return cursor
+        except BaseException:
+            if self.in_transaction and not self._context_depth() \
+                    and not getattr(self._local, "transaction", False):
+                self._local.transaction = True
+                keep_lock = True
+            raise
+        finally:
+            if not keep_lock:
+                self._db_lock.release()
+
+    def execute(self, sql, parameters=(), /):
+        return self._run(super().execute, sql, parameters)
+
+    def executemany(self, sql, parameters, /):
+        return self._run(super().executemany, sql, parameters)
+
+    def executescript(self, sql, /):
+        return self._run(super().executescript, sql)
+
+    def commit(self) -> None:
+        self._db_lock.acquire()
+        try:
+            super().commit()
+        finally:
+            self._release_transaction_lock()
+            self._db_lock.release()
+
+    def rollback(self) -> None:
+        self._db_lock.acquire()
+        try:
+            super().rollback()
+        finally:
+            self._release_transaction_lock()
+            self._db_lock.release()
+
+    def __enter__(self):
+        self._db_lock.acquire()
+        self._local.context = self._context_depth() + 1
+        try:
+            self._begin()
+        except BaseException:
+            self._local.context -= 1
+            self._db_lock.release()
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is None:
+                super().commit()
+            else:
+                super().rollback()
+        finally:
+            self._release_transaction_lock()
+            self._local.context -= 1
+            self._db_lock.release()
+        return False
+
+    def close(self) -> None:
+        self._db_lock.acquire()
+        try:
+            super().close()
+        finally:
+            self._release_transaction_lock()
+            while self._context_depth():
+                self._local.context -= 1
+                self._db_lock.release()
+            self._db_lock.release()
 
 
 def _migration_1(db: sqlite3.Connection) -> None:
@@ -432,7 +539,6 @@ MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration
 def _migrate(db: sqlite3.Connection) -> None:
     db.execute('PRAGMA foreign_keys=OFF')
     with db:
-        db.execute('BEGIN IMMEDIATE')
         version = db.execute('PRAGMA user_version').fetchone()[0]
         if not 0 <= version <= len(MIGRATIONS):
             raise RuntimeError(f'Nicht unterstützte Datenbankversion: {version}')
@@ -446,7 +552,8 @@ def _migrate(db: sqlite3.Connection) -> None:
 
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30, check_same_thread=False)
+    db = sqlite3.connect(path, timeout=30, check_same_thread=False, isolation_level=None,
+                         factory=SynchronizedConnection)
     try:
         _migrate(db)
         db.execute('PRAGMA journal_mode=WAL')

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 DEFAULT_BASE_URL = "http://localhost:8000"
 SALT_PREFIX = "LTI_SALT_"
 PEER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def parse_peer_apis(raw: str) -> dict[str, str]:
@@ -34,8 +35,16 @@ def parse_peer_apis(raw: str) -> dict[str, str]:
         url = url.strip().rstrip("/")
         if not PEER_NAME_RE.fullmatch(name) or not url:
             raise RuntimeError(f"Ungültiger OM_PEER_APIS-Eintrag: {teil!r}")
-        if not url.startswith("https://") and "localhost" not in url and "127.0.0.1" not in url:
-            raise RuntimeError(f"Peer-URL muss https sein: {url!r}")
+        try:
+            ziel = urlsplit(url)
+            ziel.port
+        except ValueError:
+            raise RuntimeError(f"Peer-URL ist ungültig: {url!r}") from None
+        if (ziel.scheme not in ("http", "https") or not ziel.hostname
+                or ziel.username or ziel.password or ziel.query or ziel.fragment
+                or (ziel.scheme == "http" and ziel.hostname not in LOOPBACK_HOSTS)):
+            raise RuntimeError(
+                f"Peer-URL benötigt https oder http auf exaktem Loopback, ohne Zugangsdaten/Query/Fragment: {url!r}")
         if name in out:
             raise RuntimeError(f"Doppelter Peer-Name in OM_PEER_APIS: {name!r}")
         out[name] = url
@@ -239,7 +248,13 @@ class Settings:
         )
         # LTI 1.3 über plain HTTP wäre angreifbar (id_token im Klartext-POST): nur HTTPS erlauben
         # (lokale Entwicklung auf localhost/127.0.0.1 ausgenommen).
-        if settings.lti_configured and not settings.base_url.startswith("https://") \
-                and "localhost" not in settings.base_url and "127.0.0.1" not in settings.base_url:
-            raise RuntimeError('LTI 1.3 benötigt HTTPS für OM_BASE_URL')
+        if settings.lti_configured:
+            try:
+                basis = urlsplit(settings.base_url)
+                basis.port
+            except ValueError:
+                raise RuntimeError('LTI 1.3 benötigt eine gültige HTTPS-URL für OM_BASE_URL') from None
+            if (not basis.hostname or basis.scheme != "https"
+                    and not (basis.scheme == "http" and basis.hostname in LOOPBACK_HOSTS)):
+                raise RuntimeError('LTI 1.3 benötigt HTTPS für OM_BASE_URL')
         return settings

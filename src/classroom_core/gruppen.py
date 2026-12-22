@@ -135,3 +135,20 @@ def eintragen(db, auftrag, kuerzel):
                   VALUES (?,?,'gruppe',?)""", (auftrag, kuerzel, datetime.now(timezone.utc).isoformat()))
     return db.execute("""SELECT id FROM classroom_pseudonyme
         WHERE auftrag_id=? AND pseudonym=? AND quelle='gruppe'""", (auftrag, kuerzel)).fetchone()[0]
+
+
+ABGABE_SYNC = ("classroom_dateiaufgaben", "classroom_dateien", "classroom_h5p_sync")
+
+
+def abgabe_sync(db):
+    db.execute("""CREATE TABLE classroom_dateiaufgaben (
+        auftrag INTEGER PRIMARY KEY REFERENCES classroom_ausgaben(auftrag) ON DELETE CASCADE)""")
+    db.execute("""CREATE TABLE classroom_dateien (
+        auftrag INTEGER NOT NULL REFERENCES classroom_dateiaufgaben(auftrag) ON DELETE CASCADE,
+        mitglied INTEGER NOT NULL, name TEXT NOT NULL, inhalt BLOB NOT NULL,
+        CHECK (typeof(inhalt)='blob' AND length(inhalt) BETWEEN 1 AND 5242880),
+        PRIMARY KEY(auftrag,mitglied), FOREIGN KEY(auftrag,mitglied)
+        REFERENCES classroom_abgaben(auftrag,mitglied) ON DELETE CASCADE)""")
+    db.execute("""CREATE TABLE classroom_h5p_sync (
+        quelle INTEGER PRIMARY KEY REFERENCES classroom_h5p_quellen(id) ON DELETE CASCADE,
+        versuch INTEGER NOT NULL, status TEXT NOT NULL)""")

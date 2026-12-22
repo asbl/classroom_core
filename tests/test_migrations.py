@@ -238,3 +238,31 @@ def test_upgrade_13_bestehende_auftraege_bleiben_ohne_portal(tmp_path, monkeypat
         conn.execute("INSERT INTO classroom_archiv VALUES(1)")
         assert not conn.execute("SELECT * FROM classroom_portal").fetchall()
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_upgrade_14_text_bleibt_ohne_dateifreigabe(tmp_path, monkeypatch):
+    from classroom_core import gruppen
+    path = tmp_path / 'unterricht.db'
+    with monkeypatch.context() as mp:
+        mp.setattr(db, 'MIGRATIONS', db.MIGRATIONS[:14])
+        with closing(db.connect(path)) as old:
+            old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                           VALUES(1,'admin','test','2026','admin')""")
+            old.execute("""INSERT INTO classroom_auftraege(id,lehrer_id,code_hash,titel,positionen,expires,created)
+                           VALUES(1,1,'hash','Test','[]','2099','2026')""")
+            old.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'6a')")
+            old.execute("INSERT INTO classroom_gruppenauftraege(auftrag,gruppe) VALUES(1,1)")
+            old.execute("INSERT INTO classroom_mitglieder(gruppe,kuerzel) VALUES(1,'Igel')")
+            old.execute("INSERT INTO classroom_ausgaben VALUES(1,0,1,'','Frage','')")
+            old.execute("INSERT INTO classroom_abgaben VALUES(1,1,'Text','2026','Gut',2)")
+    with closing(db.connect(path)) as conn:
+        for table in gruppen.ABGABE_SYNC:
+            assert not conn.execute(f'SELECT * FROM {table}').fetchall()
+        assert conn.execute("SELECT antwort,rueckmeldung FROM classroom_abgaben").fetchone() == ('Text', 'Gut')
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO classroom_dateien VALUES(1,1,'test.txt',x'41')")
+        conn.execute("INSERT INTO classroom_dateiaufgaben VALUES(1)")
+        conn.execute("INSERT INTO classroom_dateien VALUES(1,1,'test.txt',x'41')")
+        conn.execute("DELETE FROM classroom_auftraege")
+        assert not conn.execute("SELECT * FROM classroom_dateien").fetchall()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

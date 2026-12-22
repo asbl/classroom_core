@@ -203,6 +203,8 @@ def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int
                         db.execute("INSERT INTO classroom_ausgaben VALUES(?,?,?,?,?,?)",
                                    (cur.lastrowid, ziel is not None, ausgabe["portal"], ausgabe["faellig"],
                                     ausgabe["aufgabe"], ausgabe.get("niveau", "")))
+                        if ausgabe.get("datei"):
+                            db.execute("INSERT INTO classroom_dateiaufgaben VALUES(?)", (cur.lastrowid,))
                         for mid in set(ziel or ()):
                             db.execute("INSERT INTO classroom_zielgruppe VALUES(?,?)", (cur.lastrowid, mid))
             break

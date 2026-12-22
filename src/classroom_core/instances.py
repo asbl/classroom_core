@@ -22,7 +22,7 @@ CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt',
              'classroom_runden', 'classroom_feedback', 'classroom_sessions',
              'player_attempts', 'player_events', 'classroom_plugins', 'classroom_views', 'classroom_view_access',
-             *gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC)
+             *gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC, 'classroom_lernstand5')
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 
@@ -67,7 +67,7 @@ def copy_rows(database, product, snapshot, *, include_settings=True):
         # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
         columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
         old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]
-        if not old and table in ('classroom_runden', 'classroom_feedback', *gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC):
+        if not old and table in ('classroom_runden', 'classroom_feedback', *gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC, 'classroom_lernstand5'):
             continue
         if set(columns) != set(old):
             raise RuntimeError(f'Abweichende Spalten: {table}')

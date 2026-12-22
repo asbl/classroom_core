@@ -266,3 +266,42 @@ def test_upgrade_14_text_bleibt_ohne_dateifreigabe(tmp_path, monkeypatch):
         conn.execute("DELETE FROM classroom_auftraege")
         assert not conn.execute("SELECT * FROM classroom_dateien").fetchall()
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_upgrade_15_lernstand_mitglied(tmp_path, monkeypatch):
+    path = tmp_path / 'gruppe.db'
+    with monkeypatch.context() as mp:
+        mp.setattr(db, 'MIGRATIONS', db.MIGRATIONS[:15])
+        with closing(db.connect(path)) as old:
+            old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                           VALUES(1,'admin','test','2026','admin')""")
+            old.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'6a')")
+            old.execute("INSERT INTO classroom_mitglieder(gruppe,kuerzel) VALUES(1,'Igel')")
+    with closing(db.connect(path)) as conn:
+        sql = """INSERT INTO classroom_lernstand5
+            (mitglied,datum,subtraktion,multiplikation,division,operationen,zahlen)
+            VALUES(1,'2026-09-10',1,2,3,14,?)"""
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(sql, (15,))
+        conn.execute(sql, (0,))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(sql, (1,))
+        conn.execute("DELETE FROM classroom_gruppen")
+        assert not conn.execute("SELECT * FROM classroom_lernstand5").fetchall()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_unversionierter_gruppenbestand_behaelt_lernstand(tmp_path):
+    path = tmp_path / 'alt.db'
+    with closing(db.connect(path)) as old:
+        old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                       VALUES(1,'admin','test','2026','admin')""")
+        old.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'5a')")
+        old.execute("INSERT INTO classroom_mitglieder(gruppe,kuerzel) VALUES(1,'Igel')")
+        old.execute("""INSERT INTO classroom_lernstand5
+            (mitglied,datum,subtraktion,multiplikation,division,operationen,zahlen)
+            VALUES(1,'2026-09-10',1,2,3,14,9)""")
+        old.execute("PRAGMA user_version=0")
+    with closing(db.connect(path)) as conn:
+        assert conn.execute("SELECT mitglied,zahlen FROM classroom_lernstand5").fetchall() == [(1, 9)]
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

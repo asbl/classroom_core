@@ -206,53 +206,73 @@ def code_rows(db, webroot, klasse=None, *, zeitraum=None):
 
 
 def nutzungs_stats(db, klasse=None, tage: int = 14) -> dict:
-    """Klassenweite Nutzungsstatistik für die Übersicht: Logins = session-Events je Code,
-    Aufgaben = task-Events (ok0 = ohne Hilfe richtig), aktive Codes = mit Login in den letzten
-    7 Tagen, plus Aktivität je Tag (letzte `tage` Tage, aufsteigend). Gesperrte Codes ausgenommen,
-    optional auf eine Klasse eingeschränkt. Zeitstempel in Schulzeit (Europe/Berlin)."""
-    sql = "SELECT id FROM codes WHERE revoked = 0"
-    params: list = []
-    if klasse:
-        sql += " AND klasse = ?"
-        params.append(klasse)
+    """Nutzungsstatistik mit drei Streaming-Abfragen statt Abfragen je Code.
+
+    Sitzungen, Runden und einzelne Aufgaben bleiben getrennte Kennzahlen.
+    """
     now = datetime.now(SCHULZEIT)
     woche = (now - timedelta(days=7)).timestamp()
     pro_tag: dict[str, dict] = {}
-    total = {"logins": 0, "aufgaben": 0, "ok0": 0}
-    aktive = 0
-    codes = 0
+    total = {"logins": 0, "aufgaben": 0, "ok0": 0, "runden": 0}
 
     def tag_von(ts: int) -> str:
         return datetime.fromtimestamp(ts, SCHULZEIT).date().isoformat()
 
-    for (cid,) in db.execute(sql, params):
-        codes += 1
-        sess = [r[0] for r in db.execute(
-            "SELECT ts FROM events WHERE code_id = ? AND type = 'session'", (cid,))]
-        total["logins"] += len(sess)
-        if sess and max(sess) >= woche:
-            aktive += 1
-        for ts in sess:
-            pro_tag.setdefault(tag_von(ts), {"logins": 0, "aufgaben": 0})["logins"] += 1
-        for ts, data_json in db.execute(
-                "SELECT ts, data FROM events WHERE code_id = ? AND type = 'task'", (cid,)):
-            total["aufgaben"] += 1
-            pro_tag.setdefault(tag_von(ts), {"logins": 0, "aufgaben": 0})["aufgaben"] += 1
-            try:
-                d = json.loads(data_json)
-            except ValueError:
-                continue
-            if isinstance(d, dict) and (d.get("ok") is True or d.get("ok") == 1) \
-                    and not num(d.get("hint"), cap=1000):
-                total["ok0"] += 1
+    def day(ts: int) -> dict:
+        return pro_tag.setdefault(tag_von(ts), {"logins": 0, "aufgaben": 0, "runden": 0})
+
+    def event_query(columns: str, event_types) -> tuple[str, list]:
+        types = (event_types,) if isinstance(event_types, str) else tuple(event_types)
+        placeholders = ",".join("?" for _ in types)
+        sql = (f"SELECT {columns} FROM events e JOIN codes c ON c.id=e.code_id "
+               f"WHERE e.type IN ({placeholders}) AND c.revoked=0")
+        params: list = list(types)
+        if klasse:
+            sql += " AND c.klasse=?"
+            params.append(klasse)
+        return sql, params
+
+    count_sql = "SELECT count(*) FROM codes c WHERE c.revoked=0"
+    count_params: list = []
+    if klasse:
+        count_sql += " AND c.klasse=?"
+        count_params.append(klasse)
+    codes = db.execute(count_sql, count_params).fetchone()[0]
+
+    last_sessions: dict[int, int] = {}
+    sql, params = event_query("e.code_id,e.ts", "session")
+    for cid, ts in db.execute(sql, params):
+        total["logins"] += 1
+        last_sessions[cid] = max(ts, last_sessions.get(cid, ts))
+        day(ts)["logins"] += 1
+    aktive = sum(ts >= woche for ts in last_sessions.values())
+
+    sql, params = event_query("e.code_id,e.type,e.ts,e.data", ("task", "round"))
+    for _cid, event_type, ts, data_json in db.execute(sql, params):
+        if event_type == "round":
+            total["runden"] += 1
+            day(ts)["runden"] += 1
+            continue
+        total["aufgaben"] += 1
+        day(ts)["aufgaben"] += 1
+        try:
+            d = json.loads(data_json)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and (d.get("ok") is True or d.get("ok") == 1) \
+                and not num(d.get("hint"), cap=1000):
+            total["ok0"] += 1
     tage_liste = []
     for i in range(tage - 1, -1, -1):
         tag = (now - timedelta(days=i)).date().isoformat()
-        e = pro_tag.get(tag, {"logins": 0, "aufgaben": 0})
-        tage_liste.append({"datum": tag, "logins": e["logins"], "aufgaben": e["aufgaben"]})
+        e = pro_tag.get(tag, {"logins": 0, "aufgaben": 0, "runden": 0})
+        tage_liste.append({"datum": tag, "logins": e["logins"], "aufgaben": e["aufgaben"],
+                           "runden": e["runden"]})
     return {"codes": codes, "aktive_7d": aktive, "logins": total["logins"],
             "logins_7d": sum(t["logins"] for t in tage_liste[-7:]),
-            "aufgaben": total["aufgaben"], "ok0": total["ok0"], "pro_tag": tage_liste}
+            "aufgaben": total["aufgaben"], "ok0": total["ok0"], "runden": total["runden"],
+            "sessions": total["logins"], "code_art": "zugangscodes", "aktivitaet": "sessions",
+            "aufgaben_art": "task_events", "pro_tag": tage_liste}
 
 
 def done_marks(db, code_id: int) -> dict:
@@ -352,7 +372,82 @@ def set_overview(db, webroot, klasse=None) -> list[dict]:
             o["erledigt"] += 1
     for o in out.values():
         o["fehler"] = sorted(o["fehler"].items(), key=lambda x: -x[1])[:5]
+        o["event_art"] = "task"
+        o["aufgaben_art"] = "task_events"
+        o["runden"] = 0
     return sorted(out.values(), key=lambda o: o["titel"])
+
+
+def round_overview(db, webroot, klasse=None) -> list[dict]:
+    """Runden getrennt von einzelnen Task-Events je Einsatz und App-Version."""
+    sql = ("SELECT c.id,c.klasse,e.stunde,e.set_id,e.version,e.data FROM events e "
+           "JOIN codes c ON c.id=e.code_id WHERE e.type='round' AND c.revoked=0")
+    params: list = []
+    if klasse:
+        sql += " AND c.klasse=?"
+        params.append(klasse)
+    manifests: dict = {}
+    out: dict = {}
+
+    def index_fuer(kl):
+        if kl not in manifests:
+            manifests[kl] = manifest_index(load_manifest(webroot, kl))
+        return manifests[kl]
+
+    for cid, kl, stunde, set_id, version, data_json in db.execute(sql, params):
+        if not set_id:
+            continue
+        try:
+            data = json.loads(data_json)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        correct, total = data.get("correct"), data.get("total")
+        with_help = data.get("withHelp", 0)
+        if (type(correct) is not int or type(total) is not int or type(with_help) is not int
+                or not 0 <= correct or not 0 < total <= 10000 or not 0 <= with_help
+                or correct + with_help > total):
+            continue
+        index = index_fuer(kl)
+        meta = index.get((stunde or "", set_id), {})
+        sid = meta.get("stunde", stunde or "")
+        einsatz = einsatz_key(sid, set_id)
+        version = version or ""
+        key = (kl, einsatz, version)
+        o = out.setdefault(key, {
+            "set_id": set_id, "titel": meta.get("titel", set_id),
+            "pflicht": meta.get("pflicht", False), "klasse": kl, "stunde": sid,
+            "datum": meta.get("datum", ""), "stundentitel": meta.get("stundentitel", ""),
+            "version": version, "codes": 0, "_code_ids": set(), "n": 0,
+            "ok0": 0, "okHint": 0, "wrong": 0, "ms": 0, "zeit_n": 0,
+            "fehler": {}, "erledigt": 0, "runden": 0, "wiederholungen": 0,
+            "event_art": "round", "aufgaben_art": "aus_runden",
+        })
+        o["_code_ids"].add(cid)
+        o["n"] += total
+        o["ok0"] += correct
+        o["okHint"] += with_help
+        o["wrong"] += total - correct - with_help
+        o["runden"] += 1
+        o["wiederholungen"] += num(data.get("repeats"), cap=10000)
+        duration = data.get("durationMs")
+        if type(duration) in (int, float) and duration > 0:
+            o["ms"] += num(duration)
+            o["zeit_n"] += total
+        for typ in err_codes(data):
+            o["fehler"][typ] = o["fehler"].get(typ, 0) + 1
+        errors = data.get("errors")
+        if isinstance(errors, dict):
+            for typ, count in errors.items():
+                if isinstance(typ, str) and ERR_RE.fullmatch(typ) and type(count) is int and count > 0:
+                    o["fehler"][typ] = o["fehler"].get(typ, 0) + count
+    groups = []
+    for o in out.values():
+        o["codes"] = len(o.pop("_code_ids"))
+        o["fehler"] = sorted(o["fehler"].items(), key=lambda x: -x[1])[:5]
+        groups.append(o)
+    return sorted(groups, key=lambda o: (o["titel"], o["version"]))
 
 
 def school_year_end(today: date | None = None) -> str:

@@ -284,15 +284,14 @@ def api_statistik(request: Request, app, fuer_classroom=False) -> JSONResponse:
             return denied
     # Version/Commit stellt die einbindende Anwendung bereit (FastAPI(version=…), app.state.commit).
     db, reader = app.state.db, _catalog(app)
-    from .lernstatistik import classroom_export, material_export
+    from .lernstatistik import classroom_export, material_statistik
     if fuer_classroom or app.state.product == 'classroom':
         if not _token_ok(request, app.state.settings):
             return JSONResponse({'detail': 'nicht angemeldet'}, status_code=401)
         statistik = classroom_export(db)
+        statistik['material'] = material_statistik(db, reader)
     else:
-        statistik = {'klassen': _klassen(app), 'nutzung': nutzungs_stats(db),
-                     'pro_set': set_overview(db, reader), 'hotspots': fehler_hotspots(db),
-                     **material_export(db, reader)}
+        statistik = material_statistik(db, reader)
     from .plugin_adapters.statistics import statistics_response
     return statistics_response({
         "instance": {"base_url": str(request.base_url).rstrip('/') if fuer_classroom else app.state.settings.base_url,

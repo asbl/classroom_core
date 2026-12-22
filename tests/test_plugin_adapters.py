@@ -99,6 +99,74 @@ def test_kursimport_registry_laedt_standard_und_eigene_adapter():
         registry.reset_for_tests()
 
 
+def test_kursimport_weist_ungueltige_schema_und_producer_typen_kontrolliert_ab():
+    from classroom_core.plugin_adapters import course_import as registry
+
+    registry.reset_for_tests()
+    try:
+        for payload in (
+            {"schema": [], "producer": "h5p-courses"},
+            {"schema": "h5p-courses.preview/1", "producer": {}},
+            {"schema": "", "producer": "h5p-courses"},
+        ):
+            with pytest.raises(ValueError, match="Schema und Erzeuger"):
+                registry.import_course(payload)
+    finally:
+        registry.reset_for_tests()
+
+
+def test_kursimport_registry_initialisierung_ist_nebenlaeufigkeitssicher(monkeypatch):
+    import threading
+
+    from classroom_core.plugin_adapters import course_import as registry
+
+    started = threading.Event()
+    release = threading.Event()
+    second_done = threading.Event()
+
+    class FakeModule:
+        COURSE_PREVIEW_PRODUCER = "h5p-courses"
+        import_preview = staticmethod(lambda payload, scope: None)
+
+        @property
+        def COURSE_PREVIEW_SCHEMA(self):
+            started.set()
+            release.wait(2)
+            return "h5p-courses.preview/1"
+
+    registry.reset_for_tests()
+    monkeypatch.setattr(registry, "h5p_courses", FakeModule(), raising=False)
+    results, errors = [], []
+
+    def load():
+        try:
+            results.append(registry.adapters())
+        except BaseException as error:
+            errors.append(error)
+
+    def load_second():
+        load()
+        second_done.set()
+
+    first = threading.Thread(target=load)
+    second = threading.Thread(target=load_second)
+    first.start()
+    assert started.wait(1)
+    second.start()
+    try:
+        assert not second_done.wait(0.2), "Zweiter Zugriff sah die noch leere Registry"
+    finally:
+        release.set()
+        first.join(2)
+        second.join(2)
+        registry.reset_for_tests()
+
+    assert not first.is_alive() and not second.is_alive()
+    assert not errors
+    assert len(results) == 2
+    assert all(set(result) == {("h5p-courses.preview/1", "h5p-courses")} for result in results)
+
+
 def test_lti_registry_laedt_moodle_und_eigene_adapter():
     from classroom_core.plugin_adapters import lti as registry
 
@@ -127,8 +195,9 @@ def test_statistikvertrag_validiert_aggregate_und_header():
         "instance": {"product": "classroom"},
         "exported": "2026-12-21T12:00:00+00:00",
         "klassen": ["klasse-05"],
-        "nutzung": {"codes": 3},
-        "pro_set": [{"set_id": "s1", "codes": 3, "n": 4}],
+        "nutzung": {"codes": 3, "aktive_7d": 1, "logins": 2, "aufgaben": 4, "ok0": 3},
+        "pro_set": [{"set_id": "s1", "codes": 3, "n": 4, "ms": 40,
+                     "ok0": 3, "okHint": 1, "wrong": 0, "erledigt": 2}],
     }
     registry.reset_for_tests()
     try:
@@ -151,6 +220,26 @@ def test_statistikvertrag_validiert_aggregate_und_header():
         }
     finally:
         registry.reset_for_tests()
+
+
+def test_statistikvertrag_prueft_verschachtelte_typen_und_erlaubte_felder():
+    from classroom_core.plugin_adapters.statistics.classroom import validate_export
+
+    payload = {
+        "instance": {"product": "classroom"},
+        "exported": "2026-12-21T12:00:00+00:00",
+        "klassen": ["klasse-05"],
+        "nutzung": {"codes": 3, "aktive_7d": 1, "logins": 2, "aufgaben": 4, "ok0": 3},
+        "pro_set": [{"set_id": "s1", "n": 4, "ms": 40,
+                     "ok0": 3, "okHint": 1, "wrong": 0, "erledigt": 2}],
+    }
+    for candidate in (
+        {**payload, "nutzung": {**payload["nutzung"], "logins": "2"}},
+        {**payload, "feedback": [{"hilfreich": 1}]},
+        {**payload, "pro_set": [{**payload["pro_set"][0], "freitext": "nicht erlaubt"}]},
+    ):
+        with pytest.raises(ValueError):
+            validate_export(candidate)
 
 
 def test_standardadapter_ueberschreiben_eigene_registrierungen_nicht():

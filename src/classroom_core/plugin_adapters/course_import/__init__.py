@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from threading import RLock
 from typing import Any, Callable
 
 
@@ -39,36 +40,41 @@ class CourseImporter:
 
 _REGISTRY: dict[tuple[str, str], CourseImporter] = {}
 _LOADED = False
+_LOCK = RLock()
 
 
 def register(importer: CourseImporter) -> None:
     """Registriert oder ersetzt einen Importer unter ``(schema, producer)``."""
-    if not importer.schema or not importer.producer:
-        raise ValueError("Kursschema und Erzeuger fehlen")
-    _REGISTRY[(importer.schema, importer.producer)] = importer
+    if (not isinstance(importer.schema, str) or not importer.schema
+            or not isinstance(importer.producer, str) or not importer.producer):
+        raise ValueError("Schema und Erzeuger müssen nichtleere Texte sein")
+    with _LOCK:
+        _REGISTRY[(importer.schema, importer.producer)] = importer
 
 
 def _load_defaults() -> None:
     global _LOADED
-    if _LOADED:
-        return
-    _LOADED = True
-    from . import h5p_courses
+    with _LOCK:
+        if _LOADED:
+            return
+        from . import h5p_courses
 
-    _REGISTRY.setdefault(
-        (h5p_courses.COURSE_PREVIEW_SCHEMA, h5p_courses.COURSE_PREVIEW_PRODUCER),
-        CourseImporter(
-            h5p_courses.COURSE_PREVIEW_SCHEMA,
-            h5p_courses.COURSE_PREVIEW_PRODUCER,
-            h5p_courses.import_preview,
-        ),
-    )
+        _REGISTRY.setdefault(
+            (h5p_courses.COURSE_PREVIEW_SCHEMA, h5p_courses.COURSE_PREVIEW_PRODUCER),
+            CourseImporter(
+                h5p_courses.COURSE_PREVIEW_SCHEMA,
+                h5p_courses.COURSE_PREVIEW_PRODUCER,
+                h5p_courses.import_preview,
+            ),
+        )
+        _LOADED = True
 
 
 def adapters() -> dict[tuple[str, str], CourseImporter]:
     """Liefert eine Kopie der registrierten Importer inklusive Standardadapter."""
     _load_defaults()
-    return dict(_REGISTRY)
+    with _LOCK:
+        return dict(_REGISTRY)
 
 
 def importer_for(payload: Any) -> CourseImporter:
@@ -77,6 +83,9 @@ def importer_for(payload: Any) -> CourseImporter:
         raise ValueError("Export ist kein Objekt.")
     schema = payload.get("schema")
     producer = payload.get("producer")
+    if (not isinstance(schema, str) or not schema
+            or not isinstance(producer, str) or not producer):
+        raise ValueError("Schema und Erzeuger müssen nichtleere Texte sein.")
     available = adapters()
     try:
         return available[(schema, producer)]
@@ -97,8 +106,9 @@ def import_course(payload: Any, scope: str = "kurse") -> CourseImport:
 def reset_for_tests() -> None:
     """Setzt die Registry für isolierte Adaptertests zurück."""
     global _LOADED
-    _REGISTRY.clear()
-    _LOADED = False
+    with _LOCK:
+        _REGISTRY.clear()
+        _LOADED = False
 
 
 __all__ = [

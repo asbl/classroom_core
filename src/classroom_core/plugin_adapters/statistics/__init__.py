@@ -7,6 +7,7 @@ Dieses Paket prüft nur die Übergabe aggregierter Daten an externe Leser.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import RLock
 from typing import Any, Callable
 
 STATISTICS_HEADER = "X-Classroom-Statistics-Schema"
@@ -23,37 +24,42 @@ class StatisticsAdapter:
 
 _REGISTRY: dict[str, StatisticsAdapter] = {}
 _LOADED = False
+_LOCK = RLock()
 
 
 def register(adapter: StatisticsAdapter) -> None:
     if not adapter.name or not adapter.schema:
         raise ValueError("Statistikadaptername und Schema fehlen")
-    _REGISTRY[adapter.name] = adapter
+    with _LOCK:
+        _REGISTRY[adapter.name] = adapter
 
 
 def _load_defaults() -> None:
     global _LOADED
-    if _LOADED:
-        return
-    _LOADED = True
-    from . import classroom
+    with _LOCK:
+        if _LOADED:
+            return
+        from . import classroom
 
-    _REGISTRY.setdefault(
-        "classroom", StatisticsAdapter("classroom", classroom.SCHEMA, classroom.validate_export),
-    )
+        _REGISTRY.setdefault(
+            "classroom", StatisticsAdapter("classroom", classroom.SCHEMA, classroom.validate_export),
+        )
+        _LOADED = True
 
 
 def adapters() -> dict[str, StatisticsAdapter]:
     _load_defaults()
-    return dict(_REGISTRY)
+    with _LOCK:
+        return dict(_REGISTRY)
 
 
 def adapter(name: str = "classroom") -> StatisticsAdapter:
     _load_defaults()
-    try:
-        return _REGISTRY[name]
-    except KeyError:
-        raise KeyError(f"Kein Statistikadapter für {name!r} registriert") from None
+    with _LOCK:
+        try:
+            return _REGISTRY[name]
+        except KeyError:
+            raise KeyError(f"Kein Statistikadapter für {name!r} registriert") from None
 
 
 def validate_statistics(payload: Any, *, name: str = "classroom") -> Any:
@@ -78,8 +84,9 @@ def statistics_response(payload: Any, *, name: str = "classroom"):
 
 def reset_for_tests() -> None:
     global _LOADED
-    _REGISTRY.clear()
-    _LOADED = False
+    with _LOCK:
+        _REGISTRY.clear()
+        _LOADED = False
 
 
 __all__ = [

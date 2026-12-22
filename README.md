@@ -139,8 +139,8 @@ projiziert. Die Projektion enthält keine Artefakte oder Paketdaten.
 
 Migration 9 übernimmt bestehende Views als Entwürfe. Administratoren vergeben in Classroom
 je Lehrkraft, Art und Scope die aufeinander aufbauenden Rechte Lesen, Verwalten und Veröffentlichen.
-Bei Veröffentlichung entsteht ein eigener UUID-Link. Zurückziehen oder der Entzug des
-Veröffentlichungsrechts macht diesen Link ungültig. Numerische Altlinks bleiben ungültig.
+Bei Veröffentlichung entsteht ein eigener UUID-Link. Zurückziehen sperrt diesen Link,
+der Entzug des Veröffentlichungsrechts macht ihn ungültig. Numerische Altlinks bleiben ungültig.
 [view_releases.py](src/classroom_core/view_releases.py) prüft den Hash der Metadaten,
 speichert gefilterte Gliederungen im Prozess zwischen und berücksichtigt beim Rollback
 nur Versionen desselben Katalogtyps. Import, Backup und Restore prüfen alle Dateien.
@@ -150,6 +150,10 @@ gelöschte IDs erneut vergibt. Jede Änderung einer Ansicht erhöht ihre Revisio
 veralteter Revision erhalten HTTP 409. Bei mehrfach verwendeten Dokumenten berücksichtigt
 der Zeitstrahl Titel, Art und Rolle des jeweiligen Einsatzes. Verborgene Inhalte und als
 Lösung eingestufte Dokumente bleiben von der öffentlichen Darstellung ausgeschlossen.
+
+Migration 12 trennt die öffentliche UUID von der Sichtbarkeit. Zurückziehen löscht die UUID
+nicht mehr; erneutes Veröffentlichen stellt denselben Link und damit eine konfigurierte
+Domainbindung wieder her. Erst Löschen und Neuanlegen erzeugt eine neue UUID.
 
 **Backup und Restore:** [release_backup.py](src/classroom_core/release_backup.py) sichert alle
 Scopes mit vollständiger History in ein ZIP mit SHA-256 und Bytegröße je Datei. Beim Backup wird

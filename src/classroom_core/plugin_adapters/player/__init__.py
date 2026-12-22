@@ -6,6 +6,7 @@ registriert werden und bleiben dabei kompatibel zum Player-Vertrag.
 """
 
 from dataclasses import dataclass
+from threading import RLock
 from typing import Any, Callable
 
 
@@ -19,42 +20,47 @@ class PlayerAdapter:
 
 _REGISTRY: dict[str, PlayerAdapter] = {}
 _LOADED = False
+_LOCK = RLock()
 
 
 def register(adapter: PlayerAdapter) -> None:
     """Registriert oder ersetzt einen Adapter unter seinem Player-Namen."""
     if not adapter.name:
         raise ValueError("Player-Name fehlt")
-    _REGISTRY[adapter.name] = adapter
+    with _LOCK:
+        _REGISTRY[adapter.name] = adapter
 
 
 def _load_defaults() -> None:
     global _LOADED
-    if _LOADED:
-        return
-    _LOADED = True
-    from . import catalog, legacy, xapi
-    for adapter in (
-        PlayerAdapter(legacy.PLAYER_LEGACY, legacy.translate_legacy,
-                      catalog.legacy_material_fuer_href, legacy.LegacyLernappPlayer),
-        PlayerAdapter(xapi.PLAYER_H5P, xapi.translate_xapi,
-                      catalog.h5p_material_fuer_href),
-    ):
-        _REGISTRY.setdefault(adapter.name, adapter)
+    with _LOCK:
+        if _LOADED:
+            return
+        from . import catalog, legacy, xapi
+        for adapter in (
+            PlayerAdapter(legacy.PLAYER_LEGACY, legacy.translate_legacy,
+                          catalog.legacy_material_fuer_href, legacy.LegacyLernappPlayer),
+            PlayerAdapter(xapi.PLAYER_H5P, xapi.translate_xapi,
+                          catalog.h5p_material_fuer_href),
+        ):
+            _REGISTRY.setdefault(adapter.name, adapter)
+        _LOADED = True
 
 
 def adapters() -> dict[str, PlayerAdapter]:
     """Liefert eine Kopie der registrierten Adapter inklusive Standardadapter."""
     _load_defaults()
-    return dict(_REGISTRY)
+    with _LOCK:
+        return dict(_REGISTRY)
 
 
 def adapter(name: str) -> PlayerAdapter:
     _load_defaults()
-    try:
-        return _REGISTRY[name]
-    except KeyError:
-        raise KeyError(f"Kein Player-Adapter für {name!r} registriert") from None
+    with _LOCK:
+        try:
+            return _REGISTRY[name]
+        except KeyError:
+            raise KeyError(f"Kein Player-Adapter für {name!r} registriert") from None
 
 
 def translate_with(name: str, raw: Any, attempt_id: str) -> list:
@@ -84,5 +90,6 @@ def factories() -> dict[str, Callable[[], Any]]:
 def reset_for_tests() -> None:
     """Setzt die Registry für isolierte Adaptertests zurück."""
     global _LOADED
-    _REGISTRY.clear()
-    _LOADED = False
+    with _LOCK:
+        _REGISTRY.clear()
+        _LOADED = False

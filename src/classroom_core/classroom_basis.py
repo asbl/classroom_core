@@ -171,7 +171,7 @@ def lti_system_lehrer(db: sqlite3.Connection, issuer: str, deployment_id: str) -
 
 
 def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int, titel: str, modus: str,
-                   positionen: list[dict], expires: str, gruppe_id: int | None = None,
+                   positionen: list[dict], expires: str, gruppe_id: int | None = None, ausgabe: dict | None = None,
                    lti_ref: str | None = None, lti_iss: str | None = None, lti_deployment: str | None = None,
                    lti_context: str | None = None, lti_memberships_url: str | None = None) -> tuple[dict, str]:
     """Legt einen Auftrag an; gibt (Auftrag, Klartext-Beitrittscode) zurück — der Code wird
@@ -192,7 +192,19 @@ def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int
                      datetime.now(timezone.utc).isoformat(timespec="seconds"),
                      lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url))
                 if gruppe_id is not None:
+                    if db.execute("SELECT 1 FROM classroom_archiv WHERE gruppe=?", (gruppe_id,)).fetchone():
+                        raise ClassroomError(409, "Gruppe ist archiviert.")
                     db.execute("INSERT INTO classroom_gruppenauftraege(auftrag,gruppe) VALUES (?,?)", (cur.lastrowid, gruppe_id))
+                    if ausgabe:
+                        ziel = ausgabe["ziel"]
+                        if ziel is not None and (not ziel or not set(ziel) <= {r[0] for r in db.execute(
+                                "SELECT id FROM classroom_mitglieder WHERE gruppe=?", (gruppe_id,))}):
+                            raise ClassroomError(400, "Teilgruppe prüfen.")
+                        db.execute("INSERT INTO classroom_ausgaben VALUES(?,?,?,?,?,?)",
+                                   (cur.lastrowid, ziel is not None, ausgabe["portal"], ausgabe["faellig"],
+                                    ausgabe["aufgabe"], ausgabe.get("niveau", "")))
+                        for mid in set(ziel or ()):
+                            db.execute("INSERT INTO classroom_zielgruppe VALUES(?,?)", (cur.lastrowid, mid))
             break
         except sqlite3.IntegrityError:
             if lti_ref:
@@ -290,10 +302,15 @@ def upsert_pseudonym(db: sqlite3.Connection, auftrag_id: int, pseudonym: str, qu
 
 def get_pseudonym_id(db: sqlite3.Connection, auftrag_id: int, pseudonym: str, quelle: str = "code") -> int | None:
     if quelle == "gruppe":
+        from .gruppen import BERECHTIGT
         row = db.execute("""SELECT p.id FROM classroom_pseudonyme p
             JOIN classroom_gruppenauftraege g ON g.auftrag=p.auftrag_id
             JOIN classroom_mitglieder m ON m.gruppe=g.gruppe AND m.kuerzel=p.pseudonym
-            WHERE g.auftrag=? AND p.quelle='gruppe' AND (m.ticket || g.sitzung)=?""", (auftrag_id, pseudonym)).fetchone()
+            WHERE g.auftrag=? AND p.quelle='gruppe' AND m.ticket IS NOT NULL AND ((m.ticket || g.sitzung)=? OR EXISTS (
+                SELECT 1 FROM classroom_portal s JOIN classroom_ausgaben x ON x.auftrag=g.auftrag
+                WHERE s.mitglied=m.id AND s.bis>unixepoch() AND x.portal=1
+                AND ('portal.' || s.digest || g.sitzung)=?)) AND """ + BERECHTIGT,
+                         (auftrag_id, pseudonym, pseudonym)).fetchone()
     else:
         row = db.execute("SELECT id FROM classroom_pseudonyme WHERE auftrag_id = ? AND pseudonym = ? AND quelle = ?",
                          (auftrag_id, pseudonym, quelle)).fetchone()

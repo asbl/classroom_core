@@ -7,7 +7,8 @@ Laden der Einstiegsseite (GET /api/whoami) mitgeliefert:
 1. Förderzuweisungen (Hotspot → Förderung): Die Lehrkraft hängt zu einem Fehlertyp eine Übung
    oder ein Arbeitsblatt aus dem Manifest an eine Stunde. Ziel „betroffene“: nur Codes, bei
    denen dieser Fehlertyp vorkam (Einzelcodes); Klassencodes sehen sie immer, weil der Server
-   die Kinder dort nicht auseinanderhalten kann.
+   die Kinder dort nicht auseinanderhalten kann. Ziel „cockpit“: nur die bei der Bestätigung
+   gespeicherten Einzelcodes, unabhängig von späteren Fehlermeldungen.
 2. Lösungsfreigabe: je Klasse ein Standard, je Lösungsblatt überschreibbar —
    'sofort' | 'ab_due' (nach dem Abgabetermin der Stunde) | 'gesperrt' (bis zur Freigabe).
    Der Server entscheidet mit seiner Uhr (nicht der des Geräts). Das ist eine Sperre in der
@@ -27,7 +28,7 @@ import sqlite3
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
-from .manifest import einsatz_teile, mit_app_stunde, stunden_id
+from .catalog.schema_v1 import einsatz_teile, mit_app_stunde, stunden_id
 from .stats import SCHULZEIT, err_codes, load_manifest, manifest_index, parse_due
 
 KLASSE_RE = re.compile(r"^klasse-\d{2}$")
@@ -141,7 +142,7 @@ def vorschlaege(auswahl: dict, je_set: dict[str, int]) -> list[str]:
 # ---------------------------------------------------------------- Förderzuweisungen
 
 def foerder_anlegen(db: sqlite3.Connection, klasse: str, stunde: str, item: dict, titel: str,
-                    typ: str, ziel: str) -> int:
+                    typ: str, ziel: str, *, empfaenger=None) -> int:
     if not KLASSE_RE.match(klasse):
         raise ValueError("Unbekannte Klasse.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", stunde):
@@ -151,12 +152,19 @@ def foerder_anlegen(db: sqlite3.Connection, klasse: str, stunde: str, item: dict
     if ziel not in ZIELE:
         raise ValueError("Ungültiges Ziel.")
     titel = " ".join(str(titel or "").split())[:120] or item["titel"]
-    cur = db.execute(
-        "INSERT INTO foerder (klasse, stunde, titel, url, pdf, fehlertyp, ziel, created)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (klasse, stunde, titel, item.get("url") or None, item.get("pdf") or None, typ or None, ziel,
-         datetime.now(timezone.utc).isoformat(timespec="seconds")))
-    db.commit()
+    if empfaenger is not None:
+        if not empfaenger or ziel != "betroffene":
+            raise ValueError("Keine passende Cockpit-Zielgruppe.")
+        ziel = "cockpit"
+    with db:
+        cur = db.execute(
+            "INSERT INTO foerder (klasse, stunde, titel, url, pdf, fehlertyp, ziel, created)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (klasse, stunde, titel, item.get("url") or None, item.get("pdf") or None, typ or None, ziel,
+             datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        if empfaenger:
+            db.executemany("INSERT INTO foerder_empfaenger (foerder_id, code_id) VALUES (?, ?)",
+                           [(cur.lastrowid, code_id) for code_id in empfaenger])
     return cur.lastrowid
 
 
@@ -168,8 +176,8 @@ def foerder_liste(db: sqlite3.Connection, klasse: str) -> list[dict]:
 
 
 def foerder_entfernen(db: sqlite3.Connection, foerder_id: int) -> bool:
-    cur = db.execute("DELETE FROM foerder WHERE id = ?", (foerder_id,))
-    db.commit()
+    with db:
+        cur = db.execute("DELETE FROM foerder WHERE id = ?", (foerder_id,))
     return cur.rowcount > 0
 
 
@@ -196,6 +204,11 @@ def foerder_fuer(db: sqlite3.Connection, klasse: str, code_id: int | None = None
     publiziert = {s["id"] for s in (manifest or {}).get("stunden", []) if s.get("id")}
     index = manifest_index(manifest) if publiziert else {}
     for f in foerder_liste(db, klasse):
+        if code_id is not None and f["ziel"] == "cockpit":
+            if kind != "einzeln" or not db.execute(
+                    "SELECT 1 FROM foerder_empfaenger WHERE foerder_id=? AND code_id=?",
+                    (f["id"], code_id)).fetchone():
+                continue
         if code_id is not None and kind != "klasse" and f["ziel"] == "betroffene" and f["fehlertyp"]:
             # Fehlertyp aus den Übungen, Selbstdiagnose-Nummer (SD_…: „Übe ich noch“ angekreuzt)
             # oder Material-Feedback (FB_…: neueste Meldung „nicht hilfreich“)
@@ -236,17 +249,18 @@ def freigabe_speichern(db: sqlite3.Connection, klasse: str, werte: dict[str, str
     """werte: {'*': modus, '<datum>|<name>': modus oder '' (= Standard der Klasse)}."""
     if not KLASSE_RE.match(klasse):
         raise ValueError("Unbekannte Klasse.")
-    for blatt, modus in werte.items():
-        if blatt != "*" and not re.match(r"^\d{4}-\d{2}-\d{2}\|.{1,200}$", blatt):
-            raise ValueError("Ungültiges Blatt.")
-        if modus and modus not in MODI:
-            raise ValueError("Ungültige Einstellung.")
-        if not modus or (blatt == "*" and modus == "sofort"):
-            db.execute("DELETE FROM loesung_freigabe WHERE klasse = ? AND blatt = ?", (klasse, blatt))
-        else:
-            db.execute("INSERT INTO loesung_freigabe (klasse, blatt, modus) VALUES (?, ?, ?)"
-                       " ON CONFLICT (klasse, blatt) DO UPDATE SET modus = excluded.modus", (klasse, blatt, modus))
-    db.commit()
+    with db:
+        for blatt, modus in werte.items():
+            if blatt != "*" and not re.match(r"^\d{4}-\d{2}-\d{2}\|.{1,200}$", blatt):
+                raise ValueError("Ungültiges Blatt.")
+            if modus and modus not in MODI:
+                raise ValueError("Ungültige Einstellung.")
+            if not modus or (blatt == "*" and modus == "sofort"):
+                db.execute("DELETE FROM loesung_freigabe WHERE klasse = ? AND blatt = ?", (klasse, blatt))
+            else:
+                db.execute("INSERT INTO loesung_freigabe (klasse, blatt, modus) VALUES (?, ?, ?)"
+                           " ON CONFLICT (klasse, blatt) DO UPDATE SET modus = excluded.modus",
+                           (klasse, blatt, modus))
 
 
 def loesungsblaetter(manifest: dict | None) -> list[dict]:
@@ -319,20 +333,20 @@ def hervorhebung_speichern(db: sqlite3.Connection, klasse: str, werte: dict[str,
     """werte: {'<datum>|<einheit>': (grund oder '' = aus, bis 'YYYY-MM-DD' oder '')}."""
     if not KLASSE_RE.match(klasse):
         raise ValueError("Unbekannte Klasse.")
-    for stunde, (grund, bis) in werte.items():
-        if not re.match(r"^\d{4}-\d{2}-\d{2}\|.{0,300}$", stunde):
-            raise ValueError("Ungültige Stunde.")
-        if grund and grund not in GRUENDE:
-            raise ValueError("Ungültiger Grund.")
-        if bis and not DATUM_RE.match(bis):
-            raise ValueError("Ungültiges Datum.")
-        if not grund:
-            db.execute("DELETE FROM hervorhebung WHERE klasse = ? AND stunde = ?", (klasse, stunde))
-        else:
-            db.execute("INSERT INTO hervorhebung (klasse, stunde, grund, bis) VALUES (?, ?, ?, ?)"
-                       " ON CONFLICT (klasse, stunde) DO UPDATE SET grund = excluded.grund, bis = excluded.bis",
-                       (klasse, stunde, grund, bis or None))
-    db.commit()
+    with db:
+        for stunde, (grund, bis) in werte.items():
+            if not re.match(r"^\d{4}-\d{2}-\d{2}\|.{0,300}$", stunde):
+                raise ValueError("Ungültige Stunde.")
+            if grund and grund not in GRUENDE:
+                raise ValueError("Ungültiger Grund.")
+            if bis and not DATUM_RE.match(bis):
+                raise ValueError("Ungültiges Datum.")
+            if not grund:
+                db.execute("DELETE FROM hervorhebung WHERE klasse = ? AND stunde = ?", (klasse, stunde))
+            else:
+                db.execute("INSERT INTO hervorhebung (klasse, stunde, grund, bis) VALUES (?, ?, ?, ?)"
+                           " ON CONFLICT (klasse, stunde) DO UPDATE SET grund = excluded.grund, bis = excluded.bis",
+                           (klasse, stunde, grund, bis or None))
 
 
 def heute_schule() -> str:

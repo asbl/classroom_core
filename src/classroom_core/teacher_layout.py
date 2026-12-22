@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import html
-from pathlib import Path
+import re
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, Response
 
+from .catalog import CatalogReader, classroom_reader
 from .stats import klassen_name, lokalzeit, parse_due
 
 CSS = """
@@ -57,6 +58,16 @@ h2 { margin: 2.2rem 0 .5rem; font-size: 1.05rem; font-weight: 600; }
 .zahlen { margin: 0 0 1.4rem; color: var(--muted); font-size: .95rem; }
 .zahlen b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
 .zahlen .t { padding: 0 .45rem; }
+.cockpit { margin: 1.2rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: .8rem; overflow-wrap: anywhere; }
+.cockpit h2 { margin: 0 0 .6rem; }
+.cockpit ul { padding: 0; margin: .8rem 0; list-style: none; }
+.cockpit li { padding: .55rem 0; border-top: 1px solid var(--line); }
+.cockpit summary { cursor: pointer; }
+.cockpit details a { display: inline-block; margin: .35rem .7rem 0 0; }
+.kennzahlen { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr)); gap: .6rem; margin: .8rem 0; }
+.kennzahlen div { background: #f2f6f5; color: #234840; padding: .65rem .9rem; border-radius: .5rem; }
+.kennzahlen strong { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.aktionen { display: flex; flex-wrap: wrap; gap: .5rem 1.2rem; margin-top: .8rem; }
 .zahlen a.t { color: var(--ink); }
 .zahlen a.t[aria-current] { text-decoration-thickness: 2px; font-weight: 600; }
 button.klein { padding: .25rem .6rem; font-size: .85rem; }
@@ -184,22 +195,28 @@ NAV = (("/lehrkraft/", "Übersicht"), ("/lehrkraft/codes", "Codes"),
        ("/lehrkraft/hervorheben", "Hervorheben"), ("/lehrkraft/vorschau", "Vorschau"))
 
 
-def _page(title: str, body: str, active: str = "") -> str:
+def _klassen_query(klasse: str | None) -> str:
+    return f"?klasse={klasse}" if re.fullmatch(r"klasse-[0-9]{2}", klasse or "") else ""
+
+
+def _page(title: str, body: str, active: str = "", klasse: str | None = None) -> str:
+    query = _klassen_query(klasse)
     # Kein Inline-<style>/<script>: die nginx-CSP (default-src 'self') würde es blocken.
     nav = "".join(
-        f"<a href='{href}'{' aria-current=\"page\"' if href == active else ''}>{html.escape(label)}</a>"
+        f"<a href='{href}{query}'{' aria-current=\"page\"' if href == active else ''}>{html.escape(label)}</a>"
         for href, label in NAV)
     nav += ("<details class='mehr'><summary>Mehr</summary><div class='mehr-inhalt'>"
-            "<a href='/lehrkraft/2fa/einrichten'>Zwei-Faktor</a>"
-            "<a href='/lehrkraft/export.csv'>CSV-Export</a>"
+            f"<a href='/lehrkraft/2fa/einrichten{query}'>Zwei-Faktor</a>"
+            f"<a href='/lehrkraft/export.csv{query}'>CSV-Export</a>"
             "</div></details>"
             "<form method='post' action='/lehrkraft/logout' class='logout-form'>"
             "<button type='submit'>Abmelden</button></form>")
     return ("<!doctype html><html lang='de'><head><meta charset='utf-8'>"
+            "<meta name='referrer' content='same-origin'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>"
             f"<title>{html.escape(title)}</title>"
             "<link rel='stylesheet' href='/lehrkraft.css'></head><body>"
-            "<header class='top'><a class='brand' href='/lehrkraft/'>Online-Material <span>Lehrkraft</span></a>"
+            f"<header class='top'><a class='brand' href='/lehrkraft/{query}'>Online-Material <span>Lehrkraft</span></a>"
             f"<nav>{nav}</nav>"
             "</header><main class='wrap'>" + body + "</main></body></html>")
 
@@ -208,18 +225,13 @@ def stylesheet() -> Response:
     return Response(CSS, media_type="text/css")
 
 
-def _webroot(app) -> str:
-    return (app.state.settings and app.state.settings.webroot) or "/webroot"
+def _catalog(app) -> CatalogReader:
+    return classroom_reader(app.state.settings, required=True)
 
 
 def _klassen(app) -> list[str]:
-    """Klassen mit veröffentlichtem Manifest im Webroot (für Filter und Vorschau)."""
-    try:
-        root = Path(_webroot(app))
-        return sorted(p.name for p in root.iterdir()
-                      if p.is_dir() and p.name.startswith("klasse-") and (p / "manifest.json").is_file())
-    except OSError:
-        return []
+    """Klassen mit veröffentlichtem Inhalt (für Filter und Vorschau), aus dem Inhaltskatalog."""
+    return _catalog(app).scopes()
 
 
 def _e(value) -> str:
@@ -242,7 +254,7 @@ def _balken(wert: int, maxwert: int, laenge: int = 16) -> str:
 def _klasse_wahl(app, request: Request) -> str:
     klassen = _klassen(app)
     gewaehlt = request.query_params.get("klasse") or ""
-    if gewaehlt not in klassen:
+    if not gewaehlt:
         gewaehlt = klassen[0] if klassen else ""
     return gewaehlt
 
@@ -263,7 +275,7 @@ def _due_text(due: str) -> str:
     return lokalzeit(ts, "%d.%m., %H:%M Uhr") if ts is not None else ""
 
 
-def _leer(text: str, aktiv: str) -> HTMLResponse:
-    return HTMLResponse(_page("Klasse", f"<h1>{html.escape(text)}</h1><div class='leer'><p>Noch nichts "
-                              "veröffentlicht. Sobald ein Publish für eine Klasse gelaufen ist, erscheint sie hier."
-                              "</p></div>", aktiv))
+def _leer(app, text: str, aktiv: str, klasse: str) -> HTMLResponse:
+    name = _e(klassen_name(klasse)) + ': ' if klasse else ''
+    return HTMLResponse(_page("Klasse", f"<h1>{_e(text)}</h1>" + _filter(app, aktiv, klasse)
+                              + f"<div class='leer'><p>{name}Noch nichts veröffentlicht.</p></div>", aktiv, klasse))

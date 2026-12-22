@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from contextlib import closing
 
@@ -11,9 +12,11 @@ def test_legacy_upgrade_keeps_progress(tmp_path):
     with closing(sqlite3.connect(path)) as legacy:
         schema = db.SCHEMA.replace('UNIQUE (auftrag_id, quelle, pseudonym)',
                                    'UNIQUE (auftrag_id, pseudonym)')
+        # Altstand vor Deep Linking: Aufträge ohne lti_*-Spalten.
+        schema = re.sub(r'(created TEXT NOT NULL),\n  lti_ref.*?\n\);', r'\1\n);', schema, flags=re.S)
         legacy.executescript('\n'.join(line for line in schema.splitlines()
                                        if line != '  lehrer_id INTEGER NOT NULL REFERENCES classroom_lehrer(id),'
-                                       and not line.startswith(('  totp_counter ', '  event_id ', '  label '))))
+                                       and not line.startswith(('  totp_counter ', '  event_id ', '  label ', '  version ', '  lti_'))))
         legacy.executescript("""
             INSERT INTO classroom_lehrer(id, username, passwort_hash, created, rolle)
                 VALUES (1, 'admin', 'test', '2026', 'admin');
@@ -30,6 +33,10 @@ def test_legacy_upgrade_keeps_progress(tmp_path):
             assert database.execute('SELECT lehrer_id FROM classroom_auftraege').fetchone() == (1,)
             database.execute('SELECT event_id FROM events')
             database.execute('SELECT label FROM codes')
+            database.execute('SELECT version FROM events')
+            database.execute('SELECT lti_ref, lti_memberships_url FROM classroom_auftraege')
+            database.execute('SELECT foerder_id FROM foerder_empfaenger')
+            database.execute('SELECT token_hash FROM classroom_sessions')
             if not attempt:
                 database.execute("INSERT INTO classroom_pseudonyme VALUES (2, 1, 'Test', 'lti', '2026')")
                 database.commit()
@@ -67,9 +74,120 @@ def test_migration_3_ersetzt_globalen_event_index(tmp_path):
         assert 'code_id, event_id' in sql
 
 
+def test_plugin_upgrade_auf_kopie_mit_bestandsdaten(tmp_path, monkeypatch):
+    """Von v5 über eine belegte v6 zur neuen Fremdschlüsselregel."""
+    path = tmp_path / "kopie.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:5])
+        with closing(db.connect(tmp_path / "bestand.db")) as bestand:
+            bestand.execute("""INSERT INTO classroom_lehrer
+                (id, username, passwort_hash, created, rolle)
+                VALUES (42, 'admin', 'test', '2026', 'admin')""")
+            bestand.commit()
+            with closing(sqlite3.connect(path)) as kopie:
+                bestand.backup(kopie)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:6])
+        with closing(db.connect(path)) as alt:
+            alt.execute("""INSERT INTO classroom_plugins VALUES
+                (17, 'demo', 'Demo', '1', 'https://example.org/manifest',
+                 'https://example.org/api', 'https://example.org/',
+                 '["status"]', 'verschluesselt', 42, '2026')""")
+            alt.commit()
+            vorher = alt.execute("SELECT * FROM classroom_plugins").fetchall()
+
+    with closing(db.connect(path)) as neu:
+        assert neu.execute("SELECT * FROM classroom_plugins").fetchall() == vorher
+        neu.execute("DELETE FROM classroom_lehrer WHERE id=42")
+        neu.commit()
+    with closing(db.connect(path)) as neu:
+        assert neu.execute("SELECT id, lehrer_id FROM classroom_plugins").fetchall() == [(17, None)]
+        assert not neu.execute("PRAGMA foreign_key_check").fetchall()
+        assert neu.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    with closing(sqlite3.connect(tmp_path / "bestand.db")) as bestand:
+        assert bestand.execute("PRAGMA user_version").fetchone() == (5,)
+        assert bestand.execute("SELECT id FROM classroom_lehrer").fetchall() == [(42,)]
+
+
+def test_migration_8_ergaenzt_views_und_erhaelt_bestand(tmp_path, monkeypatch):
+    path = tmp_path / "vor-views.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:7])
+        with closing(db.connect(path)) as alt:
+            alt.execute("INSERT INTO classroom_lehrer(id, username, passwort_hash, created, rolle)"
+                        " VALUES (7, 'bestand', 'test', '2026-01-01', 'lehrer')")
+            alt.commit()
+            assert alt.execute("PRAGMA user_version").fetchone() == (7,)
+    with closing(db.connect(path)) as database:
+        assert database.execute("PRAGMA user_version").fetchone() == (len(db.MIGRATIONS),)
+        assert database.execute("SELECT username FROM classroom_lehrer WHERE id=7").fetchone() == ("bestand",)
+        spalten = {row[1] for row in database.execute("PRAGMA table_info(classroom_views)")}
+        assert {"lehrer_id", "kind", "scope", "release_id"} <= spalten
+        assert not database.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_future_version_rejected(tmp_path):
     path = tmp_path / 'future.db'
     with closing(sqlite3.connect(path)) as database:
         database.execute('PRAGMA user_version=999')
     with pytest.raises(RuntimeError, match='999'):
         db.connect(path)
+
+
+def test_migration_9_uebernimmt_bisherige_view_als_entwurf(tmp_path, monkeypatch):
+    path = tmp_path / "v8.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:8])
+        with closing(db.connect(path)) as old, old:
+            old.execute("""INSERT INTO classroom_lehrer(id, username, passwort_hash, created)
+                           VALUES (7, 'bestand', 'x', '2026')""")
+            old.execute("""INSERT INTO classroom_views VALUES
+                           (3, 7, 'course', 'Kurs', 'oop', ?, '2026', '2026')""", ("a" * 64,))
+    with closing(db.connect(path)) as new:
+        assert new.execute("SELECT id, lehrer_id, release_id, public_id FROM classroom_views").fetchone() == (
+            3, 7, "a" * 64, None)
+        assert not new.execute("SELECT * FROM classroom_view_access").fetchall()
+
+
+def test_migration_10_erhaelt_oeffentliche_ansicht_und_freigabe(tmp_path, monkeypatch):
+    path = tmp_path / "v9.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:9])
+        with closing(db.connect(path)) as old, old:
+            old.execute("""INSERT INTO classroom_lehrer(id, username, passwort_hash, created)
+                           VALUES (7, 'bestand', 'x', '2026')""")
+            old.execute("""INSERT INTO classroom_views VALUES
+                           (12, 7, 'course', 'Kurs', 'oop', ?, '2026', '2026', 'link')""", ("a" * 64,))
+            old.execute("INSERT INTO classroom_view_access VALUES (7, 'course', 'oop', 'publish')")
+    with closing(db.connect(path)) as new:
+        assert new.execute("SELECT id, public_id, revision FROM classroom_views").fetchone() == (12, "link", 1)
+        assert new.execute("SELECT permission FROM classroom_view_access").fetchone() == ("publish",)
+        new.execute("DELETE FROM classroom_views")
+        cursor = new.execute("""INSERT INTO classroom_views
+            (lehrer_id, kind, name, scope, release_id, created, updated)
+            VALUES (7, 'course', 'Kurs', 'oop', ?, '2026', '2026')""", ("b" * 64,))
+        assert cursor.lastrowid > 12
+        assert not new.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_migration_12_trennt_veroeffentlichung_und_stabile_public_id(tmp_path, monkeypatch):
+    path = tmp_path / "v11.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:11])
+        with closing(db.connect(path)) as old, old:
+            old.execute("""INSERT INTO classroom_lehrer(id, username, passwort_hash, created)
+                           VALUES (7, 'bestand', 'x', '2026')""")
+            old.execute("""INSERT INTO classroom_views
+                (id, lehrer_id, kind, name, scope, release_id, created, updated, public_id)
+                VALUES (12, 7, 'material', 'Öffentlich', 'klasse-05', ?, '2026', '2026', 'link')""",
+                       ("a" * 64,))
+            old.execute("""INSERT INTO classroom_views
+                (id, lehrer_id, kind, name, scope, release_id, created, updated)
+                VALUES (13, 7, 'material', 'Entwurf', 'klasse-06', ?, '2026', '2026')""",
+                       ("b" * 64,))
+    with closing(db.connect(path)) as new:
+        assert new.execute(
+            "SELECT id, public_id, published FROM classroom_views ORDER BY id").fetchall() == [
+                (12, "link", 1), (13, None, 0),
+            ]

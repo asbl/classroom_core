@@ -60,6 +60,126 @@ geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
 lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.
 Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests.
 
+## Inhaltskatalog `classroom.catalog/1`
+
+Classroom ist die einzige schreibende Instanz für Inhalte; Material und Kurse werden
+Ansichten darauf ([ADR 0001](docs/adr/0001-classroom-als-inhaltsautoritaet.md)).
+[catalog/](src/classroom_core/catalog/) beschreibt Inhalte formatunabhängig. Alles Wissen über das
+Klassenmanifest Schema 1 (Prüfung beim Veröffentlichen, Stundenkennungen, Einsatzschlüssel,
+Webroot-Layout, `due`-Semantik) steht nur in [catalog/schema_v1.py](src/classroom_core/catalog/schema_v1.py);
+`classroom_core.manifest` leitet für bestehende Importe dorthin weiter.
+
+- `ContentItem`: stabile Material-ID (`lernapp:<datei>`, `doc:<klasse>:h-<Hash des normalisierten
+  PDF-Pfads>`, `foerder:<klasse>:<id>`, `extern:h-…`), Fachangaben, Rolle, Sichtbarkeit, Aliasse
+- `ContentVersion`: unveränderlicher Stand mit Dateien nach Rolle (`pdf`, `thumb`, `html`, `h5p`),
+  `revision` (Schema 1: `v`), `sha256` und Player-Startdatei; ein abweichender Stand ergibt eine neue Version
+- `Placement`: Einsatz mit eigener Kennung `<stunde>:<bereich>:<schlüssel>`, gepinnter Version
+  und den früheren Schlüsseln gespeicherter Daten (`om:<stunde>:<set>`, `<set>`, `<datum>|<name>`)
+- `Collection` (Stunde oder Kurs) mit `Section`-Abschnitten: Bereiche einer Stunde
+  (`material`, `uebungen`, `foerder`) oder Kurskapitel
+- `Catalog` je Bereich: `find_collections` (Kennung, frühere Kennung, Datum, `<datum>|<einheit>`),
+  `find_placements` (Einsatzkennung oder früherer Schlüssel), `item` (auch über Aliasse)
+
+Alle Objekte sind tief unveränderlich (Tupel, schreibgeschützte Mappings), ein zwischengespeicherter
+Katalog kann geteilt werden. Klassenmanifeste Schema 1 werden verlustfrei abgebildet:
+`to_manifest_v1(from_manifest_v1(m, "klasse-05")) == m`. Nur dafür nötige Angaben (abgeleitete
+Stundenkennungen, abweichende Metadaten desselben Inhalts) stehen gekapselt in
+`Catalog.legacy_v1`; `conflicts_v1()` meldet die Abweichungen. Lesen über
+`webroot_reader(webroot).catalog("klasse-05")`; neue Konsumenten verwenden die
+`CatalogReader`-Schnittstelle statt `manifest.json`. Auch `stats.load_manifest` liest seit 0.3.0
+über den Katalog: Es liefert die Schema-1-Projektion als eigene Kopie und vergleicht sie bei
+jedem neuen Dateistand mit der Datei. Ist ein Manifest nicht als Katalog darstellbar oder weicht
+die Projektion ab, liefert es den Dateiinhalt wie bisher und meldet das im Log.
+
+**Kursraum-Import:** `from_course_preview()` in
+[catalog/course_preview.py](src/classroom_core/catalog/course_preview.py) liest das versionierte,
+pfadbereinigte Format `h5p-courses.preview/1` aus `h5p_courses.catalog_export.export_course_preview()`.
+Der MDX-Parser bleibt dabei ausschließlich im Erzeuger. Eine Kurs-Collection erhält Kapitel als
+`Section`s; H5P-Aktivitäten werden als `h5p:<kurs>:<aktivität>` mit gepinnter Paket-SHA256 und
+einer `h5p`-Datei abgebildet. Externe Player behalten ihre `ref` als Material-ID und bleiben ohne
+erfundenen Hash als auflösbare Referenz bestehen. Absolute Serverpfade, fehlende Pakete/Kapitel,
+doppelte IDs und unbekannte Felder werden abgelehnt. Der Import migriert keine Lerngruppen,
+Lernstände oder die Kursraum-Laufzeit.
+
+**Releases:** [catalog/release.py](src/classroom_core/catalog/release.py) nimmt ein ZIP mit
+genau einer Metadatei (`release.json` als `classroom.release/1` oder `course-preview.json` als
+`h5p-courses.preview/1`) und Artefakten unter `files/` entgegen. Vor der Aktivierung prüft es
+relative Pfade, ZIP-Einträge, Artefaktmenge, Bytegrößen und SHA-256. Die Release-ID ist der
+SHA-256 der kanonischen Metadaten. Unter `OM_DATA_DIR/releases/<scope>/` liegen unveränderliche
+Release-Verzeichnisse und eine atomar gewechselte `state.json`; ein Scope-Lock, idempotenter
+Republish und Rollback nur über diesen Status sind enthalten. `ReleaseCatalogReader` erfüllt
+dieselbe Leser-Schnittstelle wie der Webroot-Leser und prüft bei jedem neuen Status auch die
+Artefakt-Hashes. Kurse haben keine Schema-1-Projektion (`manifest_v1()` liefert `None`).
+
+Für Schema-1-Releases normalisiert der Erzeuger mit `normalize_paths_for_release()` alle
+Dateiverweise. `legacy_v1.source_paths` bewahrt je Version die ursprünglichen Pfade und die
+Hash-Semantik, sodass `to_manifest_v1()` weiterhin bytegleich projiziert und die Normalisierung
+idempotent ist. Regulär gilt `sha256`: Bei einer Startdatei muss ihr Artefakt-Hash dem
+`ContentVersion.sha256` entsprechen; ohne Startdatei muss bei gesetztem Hash genau eine Datei
+hash-passend sein.
+Ausschließlich für entsprechend markierte Legacy-Lernapps gilt `revision-prefix`: Schema 1 enthält
+dort in `v` den Präfix des tatsächlichen HTML-SHA-256, während `sha256` ein abweichender
+Erzeuger-Hash sein kann. Kanonische neue Releases ohne diese Markierung bleiben bei `sha256`.
+
+Nur bei `OM_PRODUCT=classroom` registriert [release.py](src/classroom_core/release.py)
+`PUT|POST /api/releases/{scope}` mit Bearer `PUBLISH_KEY` und Pflicht-Header
+`X-Release-Previous` (`-` oder bisherige Release-ID) sowie
+`POST /api/releases/{scope}/rollback` mit optionalem `{"release_id": "…"}`. Der Upload ist auf
+256 MiB begrenzt; ZIP-, Metadaten- und Artefaktlimits werden zusätzlich beim Entpacken geprüft.
+Die Endpunkte deployen nichts und führen keinen Paketcode aus.
+
+**Eigentümerbezogene Release-Views:** Migration 8 legt `classroom_views` an. [view_store.py](src/classroom_core/view_store.py)
+validiert Name, Art und Scope sowie den Eigentümer und speichert je View eine `release_id`; eindeutig ist
+`(lehrer_id, scope)`, sodass verschiedene Lehrkräfte denselben Scope unabhängig verwenden können. Das Auswählen
+einer Version und ein Rollback ändern nur diese View, nicht den globalen `ReleaseStore`-Stand. Das Löschen entfernt
+nur den View-Datensatz. [catalog/outline.py](src/classroom_core/catalog/outline.py) erzeugt für die Vorschau eine
+Allowlist aus Titeln, Struktur und Fachangaben. Nicht öffentliche Inhalte, Lösungen, verborgene Abschnitte und leere
+Elemente werden gefiltert; IDs, Pfade, URLs, Hashes, Legacy-Daten, Gruppenangaben und sonstige Properties werden nicht
+projiziert. Die Projektion enthält keine Artefakte oder Paketdaten.
+
+Migration 9 übernimmt bestehende Views als Entwürfe. Administratoren vergeben in Classroom
+je Lehrkraft, Art und Scope die aufeinander aufbauenden Rechte Lesen, Verwalten und Veröffentlichen.
+Bei Veröffentlichung entsteht ein eigener UUID-Link. Zurückziehen sperrt diesen Link,
+der Entzug des Veröffentlichungsrechts macht ihn ungültig. Numerische Altlinks bleiben ungültig.
+[view_releases.py](src/classroom_core/view_releases.py) prüft den Hash der Metadaten,
+speichert gefilterte Gliederungen im Prozess zwischen und berücksichtigt beim Rollback
+nur Versionen desselben Katalogtyps. Import, Backup und Restore prüfen alle Dateien.
+
+Migration 10 erhält die bestehenden IDs und öffentlichen Links. Sie verhindert, dass SQLite
+gelöschte IDs erneut vergibt. Jede Änderung einer Ansicht erhöht ihre Revision. Formulare mit
+veralteter Revision erhalten HTTP 409. Bei mehrfach verwendeten Dokumenten berücksichtigt
+der Zeitstrahl Titel, Art und Rolle des jeweiligen Einsatzes. Verborgene Inhalte und als
+Lösung eingestufte Dokumente bleiben von der öffentlichen Darstellung ausgeschlossen.
+
+Migration 12 trennt die öffentliche UUID von der Sichtbarkeit. Zurückziehen löscht die UUID
+nicht mehr; erneutes Veröffentlichen stellt denselben Link und damit eine konfigurierte
+Domainbindung wieder her. Erst Löschen und Neuanlegen erzeugt eine neue UUID.
+
+**Backup und Restore:** [release_backup.py](src/classroom_core/release_backup.py) sichert alle
+Scopes mit vollständiger History in ein ZIP mit SHA-256 und Bytegröße je Datei. Beim Backup wird
+jeder Scope gesperrt und samt Artefakten validiert; das Ergebnis ist je Scope konsistent, nicht
+ein globaler Zeitpunkt über alle Scopes. Der Restore prüft ZIP-Pfade, Hashes und den gesamten
+Release-Bestand und akzeptiert ausschließlich ein neues Zielverzeichnis:
+
+```sh
+python -m classroom_core.backup /geschuetzt/backup                 # SQLite, separat
+python -m classroom_core.release_backup backup /geschuetzt/backup
+python -m classroom_core.release_backup restore \
+  /geschuetzt/backup/releases-ZEITSTEMPEL.zip /neues/data/releases \
+  --database /neues/data/classroom.sqlite3
+```
+
+Mit `--database` prüft der Restore vor der Bereitstellung zusätzlich alle View-Verweise der
+SQLite-Kopie einschließlich historischer Versionen. Ohne diese Option wird nur das Archiv geprüft.
+Das Restore-Ziel `…/releases` darf noch nicht existieren. Datenbank und Releases müssen für eine
+echte Instanz gemeinsam aus demselben Wartungsfenster wiederhergestellt werden. Die Archive
+ersetzen nicht die separat geschützte Sicherung der Secrets. Sie können nicht öffentliche Inhalte
+enthalten und bleiben deshalb schutzbedürftig. Synthetische Klassen- und Kurs-Piloten auf einer
+provisionierten Testinstanz sind in `tests/test_release_backup.py` automatisiert. Read-only-Piloten
+mit echten Bestandsdaten haben eine vollständige Klasse sowie ein Kurskapitel inklusive HTTP,
+Reader, Artefaktbytes und Backup/Restore bestätigt. Ein vollständiger Kurs überschreitet derzeit
+das 256-MiB-Uploadlimit; sein Golden Master und die timer-/server-seitige Integration bleiben offen.
+
 ## Paketstruktur `classroom_core.player`
 
 - [player/contract.py](src/classroom_core/player/contract.py) — reiner Vertrag (Material, Launch, Event, accept_event, start_player)

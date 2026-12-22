@@ -19,25 +19,29 @@ from datetime import date
 LOG = logging.getLogger("online-material.cleanup")
 
 
-def purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
+def _purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
+    db.execute("DELETE FROM foerder_empfaenger WHERE code_id = ?", (code_id,))
     events = db.execute("DELETE FROM events WHERE code_id = ?", (code_id,)).rowcount
     xapi = db.execute("DELETE FROM xapi_statements WHERE code_id = ?", (code_id,)).rowcount
     storage = db.execute("DELETE FROM user_storage WHERE code_id = ?", (code_id,)).rowcount
-    db.commit()
     return {"events": events, "xapi": xapi, "user_storage": storage}
+
+
+def purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
+    with db:
+        return _purge_code_data(db, code_id)
 
 
 def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
     today = today or date.today().isoformat()
-    expired = [row[0] for row in db.execute("SELECT id FROM codes WHERE expires < ?", (today,))]
-    purged = 0
-    for code_id in expired:
-        purge_code_data(db, code_id)
-        db.execute("DELETE FROM codes WHERE id = ?", (code_id,))
-        purged += 1
-    # Classroom-Aufträge samt Pseudonymen und Fortschritt (ON DELETE CASCADE, FK an in db.connect).
-    classroom = db.execute("DELETE FROM classroom_auftraege WHERE expires < ?", (today,)).rowcount
-    db.commit()
+    with db:
+        expired = [row[0] for row in db.execute("SELECT id FROM codes WHERE expires < ?", (today,))]
+        for code_id in expired:
+            _purge_code_data(db, code_id)
+            db.execute("DELETE FROM codes WHERE id = ?", (code_id,))
+        # Classroom-Aufträge samt Pseudonymen und Fortschritt (ON DELETE CASCADE, FK an in db.connect).
+        classroom = db.execute("DELETE FROM classroom_auftraege WHERE expires < ?", (today,)).rowcount
+    purged = len(expired)
     if purged:
         LOG.info("cleanup: %d abgelaufene Codes samt Daten gelöscht (Stichtag %s)", purged, today)
     if classroom:

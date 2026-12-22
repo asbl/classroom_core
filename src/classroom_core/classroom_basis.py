@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -17,6 +18,15 @@ from .stats import school_year_end
 
 
 LOG = logging.getLogger("online-material.classroom")
+
+_IMAGE_COMMIT = re.compile(r"^(?:online-material|classroom):([0-9a-f]{7,40})$")
+
+
+def asset_version() -> str:
+    """Commit des laufenden Images als Cache-Buster für statische Assets (CSS/JS):
+    nach jedem Deploy lädt der Browser die Assets garantiert frisch (?v=<sha>)."""
+    m = _IMAGE_COMMIT.match(os.environ.get("OM_IMAGE", ""))
+    return m.group(1) if m else "dev"
 
 SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
@@ -42,6 +52,18 @@ class ClassroomError(Exception):
         super().__init__(code)
         self.status = status
         self.code = code
+
+
+def position_url(pos: dict) -> str:
+    """Klassenpfad für Player und Auftrag, ohne die Zuordnungen des Quellmanifests."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit
+    u = pos["url"].lstrip("/")
+    if not u.startswith(pos["klasse"] + "/"):
+        u = f"{pos['klasse']}/{u}"
+    url = urlsplit("/" + u)
+    params = [(key, value) for key, value in parse_qsl(url.query, keep_blank_values=True)
+              if key not in {"set", "stunde"}]
+    return url._replace(query=urlencode(params)).geturl()
 
 
 # ---------------------------------------------------------------- Beitrittscode
@@ -126,22 +148,50 @@ def _token_aus_request(request: Request, settings: Settings) -> dict:
 
 # ---------------------------------------------------------------- Aufträge
 
+def lti_ref_fuer(issuer: str, deployment_id: str, context_id: str, positionen: list[dict]) -> str:
+    """Eindeutiger Schlüssel eines Deep-Linking-Auftrags: Plattform, Einsatz, Kurs und
+    die gewählten Positionen. Damit legt der erste Launch genau einen Auftrag an."""
+    material = json.dumps([p.get("set") or p.get("url") for p in positionen], ensure_ascii=False)
+    return hashlib.sha256("\x1f".join(["lti-ref", issuer, deployment_id, context_id or "",
+                                       material]).encode()).hexdigest()
+
+
+def lti_system_lehrer(db: sqlite3.Connection, issuer: str, deployment_id: str) -> int:
+    """System-Konto je Moodle-Einsatz (iss|deployment) für Deep-Linking-Aufträge, die
+    ohne Classroom-Login entstehen. bcrypt gegen '!' schlägt immer fehl — nie einloggbar."""
+    username = "lti:" + hashlib.sha256(f"{issuer}\x1f{deployment_id}".encode()).hexdigest()[:16]
+    with db:
+        row = db.execute("SELECT id FROM classroom_lehrer WHERE username = ?", (username,)).fetchone()
+        if row:
+            return row[0]
+        cur = db.execute("INSERT INTO classroom_lehrer(username, passwort_hash, rolle, created, aktiv)"
+                         " VALUES (?,?, 'lti', ?, 1)",
+                         (username, "!", datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    return cur.lastrowid
+
+
 def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int, titel: str, modus: str,
-                   positionen: list[dict], expires: str) -> tuple[dict, str]:
+                   positionen: list[dict], expires: str,
+                   lti_ref: str | None = None, lti_iss: str | None = None, lti_deployment: str | None = None,
+                   lti_context: str | None = None, lti_memberships_url: str | None = None) -> tuple[dict, str]:
     """Legt einen Auftrag an; gibt (Auftrag, Klartext-Beitrittscode) zurück — der Code wird
     nur einmalig zurückgegeben und nur als Hash gespeichert."""
     code = generate_join_code()
     for _ in range(100):
         try:
-            cur = db.execute(
-                "INSERT INTO classroom_auftraege(lehrer_id, code_hash, titel, modus, positionen, expires, created)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (lehrer_id, hash_join_code(code, settings.code_pepper), titel, modus,
-                 json.dumps(positionen, ensure_ascii=False), expires,
-                 datetime.now(timezone.utc).isoformat(timespec="seconds")))
-            db.commit()
+            with db:
+                cur = db.execute(
+                    "INSERT INTO classroom_auftraege(lehrer_id, code_hash, titel, modus, positionen, expires, created,"
+                    " lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (lehrer_id, hash_join_code(code, settings.code_pepper), titel, modus,
+                     json.dumps(positionen, ensure_ascii=False), expires,
+                     datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                     lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url))
             break
         except sqlite3.IntegrityError:
+            if lti_ref:
+                raise
             code = generate_join_code()
     else:
         raise ClassroomError(500, "code-kollision")
@@ -149,7 +199,8 @@ def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int
 
 
 def get_auftrag(db: sqlite3.Connection, auftrag_id: int) -> dict | None:
-    row = db.execute("SELECT id, code_hash, titel, modus, positionen, expires, created"
+    row = db.execute("SELECT id, code_hash, titel, modus, positionen, expires, created,"
+                     " lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url"
                      " FROM classroom_auftraege WHERE id = ?", (auftrag_id,)).fetchone()
     return _auftrag_row(row) if row else None
 
@@ -157,10 +208,27 @@ def get_auftrag(db: sqlite3.Connection, auftrag_id: int) -> dict | None:
 def get_auftrag_by_code(db: sqlite3.Connection, settings: Settings, code: str) -> dict | None:
     if not is_valid_join_code(code):
         return None
-    row = db.execute("SELECT id, code_hash, titel, modus, positionen, expires, created"
+    row = db.execute("SELECT id, code_hash, titel, modus, positionen, expires, created,"
+                     " lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url"
                      " FROM classroom_auftraege WHERE code_hash = ?",
                      (hash_join_code(code, settings.code_pepper),)).fetchone()
     return _auftrag_row(row) if row else None
+
+
+def get_auftrag_by_lti_ref(db: sqlite3.Connection, lti_ref: str) -> dict | None:
+    row = db.execute("SELECT id, code_hash, titel, modus, positionen, expires, created,"
+                     " lti_ref, lti_iss, lti_deployment, lti_context, lti_memberships_url"
+                     " FROM classroom_auftraege WHERE lti_ref = ?", (lti_ref,)).fetchone()
+    return _auftrag_row(row) if row else None
+
+
+def setze_lti_kontext(db: sqlite3.Connection, auftrag_id: int, *, context: str | None,
+                     memberships_url: str | None) -> None:
+    """Kurs-Kontext und NRPS-Endpunkt am Deep-Linking-Auftrag aktualisieren (nur URLs/IDs)."""
+    with db:
+        db.execute("UPDATE classroom_auftraege SET lti_context = COALESCE(?, lti_context),"
+                   " lti_memberships_url = COALESCE(?, lti_memberships_url) WHERE id = ?",
+                   (context, memberships_url, auftrag_id))
 
 
 def list_auftraege(db: sqlite3.Connection, lehrer_id: int) -> list[dict]:
@@ -175,13 +243,15 @@ def list_auftraege(db: sqlite3.Connection, lehrer_id: int) -> list[dict]:
 
 def _auftrag_row(row) -> dict:
     return {"id": row[0], "titel": row[2], "modus": row[3],
-            "positionen": json.loads(row[4]), "expires": row[5], "created": row[6]}
+            "positionen": json.loads(row[4]), "expires": row[5], "created": row[6],
+            "lti_ref": row[7], "lti_iss": row[8], "lti_deployment": row[9],
+            "lti_context": row[10], "lti_memberships_url": row[11]}
 
 
 def delete_auftrag(db: sqlite3.Connection, auftrag_id: int) -> bool:
     # ON DELETE CASCADE (foreign_keys=ON in db.connect) löscht Pseudonyme + Fortschritt.
-    cur = db.execute("DELETE FROM classroom_auftraege WHERE id = ?", (auftrag_id,))
-    db.commit()
+    with db:
+        cur = db.execute("DELETE FROM classroom_auftraege WHERE id = ?", (auftrag_id,))
     return cur.rowcount > 0
 
 
@@ -189,9 +259,9 @@ def rotate_code(db: sqlite3.Connection, settings: Settings, auftrag_id: int) -> 
     code = generate_join_code()
     for _ in range(100):
         try:
-            db.execute("UPDATE classroom_auftraege SET code_hash = ? WHERE id = ?",
-                       (hash_join_code(code, settings.code_pepper), auftrag_id))
-            db.commit()
+            with db:
+                db.execute("UPDATE classroom_auftraege SET code_hash = ? WHERE id = ?",
+                           (hash_join_code(code, settings.code_pepper), auftrag_id))
             return code
         except sqlite3.IntegrityError:
             code = generate_join_code()
@@ -201,15 +271,15 @@ def rotate_code(db: sqlite3.Connection, settings: Settings, auftrag_id: int) -> 
 # ---------------------------------------------------------------- Pseudonyme + Fortschritt
 
 def upsert_pseudonym(db: sqlite3.Connection, auftrag_id: int, pseudonym: str, quelle: str) -> int:
-    row = db.execute("SELECT id FROM classroom_pseudonyme WHERE auftrag_id = ? AND pseudonym = ? AND quelle = ?",
-                     (auftrag_id, pseudonym, quelle)).fetchone()
-    if row:
-        return row[0]
-    cur = db.execute("INSERT INTO classroom_pseudonyme(auftrag_id, pseudonym, quelle, created)"
-                     " VALUES (?,?,?,?)",
-                     (auftrag_id, pseudonym, quelle,
-                      datetime.now(timezone.utc).isoformat(timespec="seconds")))
-    db.commit()
+    with db:
+        row = db.execute("SELECT id FROM classroom_pseudonyme WHERE auftrag_id = ? AND pseudonym = ? AND quelle = ?",
+                         (auftrag_id, pseudonym, quelle)).fetchone()
+        if row:
+            return row[0]
+        cur = db.execute("INSERT INTO classroom_pseudonyme(auftrag_id, pseudonym, quelle, created)"
+                         " VALUES (?,?,?,?)",
+                         (auftrag_id, pseudonym, quelle,
+                          datetime.now(timezone.utc).isoformat(timespec="seconds")))
     return cur.lastrowid
 
 

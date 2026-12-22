@@ -60,19 +60,20 @@ def create_code(db: sqlite3.Connection, *, klasse: str, lerngruppe: str, pepper:
     `lti_pseudonym` bindet den Code an einen LTI-Launch (UNIQUE — alte Bindung vorher lösen).
     Mit `seal_key` wird der Klartext zusätzlich verschlüsselt abgelegt, damit die Lehrkraft
     den Code später im Dashboard wieder ansehen kann (nie im Klartext, nie in Logs)."""
-    if lti_pseudonym:
-        db.execute("UPDATE codes SET lti_pseudonym = NULL WHERE lti_pseudonym = ?", (lti_pseudonym,))
     for _ in range(100):
         code = generate_code()
         try:
-            db.execute(
-                "INSERT INTO codes(hash, label, klasse, lerngruppe, lti_pseudonym, created, expires, kind,"
-                " lti_code_enc) VALUES (?,?,?,?,?,?,?,?,?)",
-                (hash_code(code, pepper), code[:4] + "-****", klasse, lerngruppe, lti_pseudonym,
-                 date.today().isoformat(), expires, "klasse" if kind == "klasse" else "einzeln",
-                 seal_code(code, seal_key) if seal_key else None),
-            )
-            db.commit()
+            with db:
+                if lti_pseudonym:
+                    db.execute("UPDATE codes SET lti_pseudonym = NULL WHERE lti_pseudonym = ?",
+                               (lti_pseudonym,))
+                db.execute(
+                    "INSERT INTO codes(hash, label, klasse, lerngruppe, lti_pseudonym, created, expires, kind,"
+                    " lti_code_enc) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (hash_code(code, pepper), code[:4] + "-****", klasse, lerngruppe, lti_pseudonym,
+                     date.today().isoformat(), expires, "klasse" if kind == "klasse" else "einzeln",
+                     seal_code(code, seal_key) if seal_key else None),
+                )
             return code
         except sqlite3.IntegrityError:
             continue
@@ -94,12 +95,8 @@ def code_for_lti(db: sqlite3.Connection, *, pseudonym_value: str, klasse: str, l
             return open_code(row[3], state_key)
         except Exception:
             pass  # Entschlüsselung fehlgeschlagen -> neu ausstellen
-    code = create_code(db, klasse=klasse, lerngruppe=lerngruppe, pepper=pepper, expires=expires,
-                       lti_pseudonym=pseudonym_value)
-    db.execute("UPDATE codes SET lti_code_enc = ? WHERE lti_pseudonym = ?",
-               (seal_code(code, state_key), pseudonym_value))
-    db.commit()
-    return code
+    return create_code(db, klasse=klasse, lerngruppe=lerngruppe, pepper=pepper, expires=expires,
+                       lti_pseudonym=pseudonym_value, seal_key=state_key)
 
 
 def verify_code(db: sqlite3.Connection, code: str, pepper: str) -> dict | None:

@@ -163,6 +163,20 @@ def test_attempt_href_muss_zur_position_passen(host):
     assert launch["material"]["ref"]["version"] == "7"
 
 
+def test_legacy_route_bleibt_fuer_andere_player_kompatibel(host):
+    client, settings, database, auftrag, auth, pid = host
+    launch = _attempt(client, auth, pos=1, href="/klasse-05/kurse/oop-2026/")
+    result = dict(type="ggs-lernapp-result", version=1, app="a1", mode="blitz", level=1,
+                  correct=1, total=1, withHelp=0, errors={}, durationMs=1)
+
+    response = client.post("/api/player/legacy", headers=auth, json={
+        "attempt_id": launch["attempt_id"], "messages": [result],
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"accepted": 2, "duplicate": 0, "rejected": 0}
+
+
 def test_nachrichtengroesse_begrenzt(host):
     client, settings, database, auftrag, auth, pid = host
     launch = _attempt(client, auth)

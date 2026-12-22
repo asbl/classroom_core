@@ -118,7 +118,7 @@ CREATE TABLE IF NOT EXISTS classroom_pseudonyme (
   id INTEGER PRIMARY KEY,
   auftrag_id INTEGER NOT NULL REFERENCES classroom_auftraege(id) ON DELETE CASCADE,
   pseudonym TEXT NOT NULL,              -- selbst gewählt (Code-Modus) oder LTI-HMAC-Pseudonym
-  quelle TEXT NOT NULL,                 -- 'code' | 'lti'
+  quelle TEXT NOT NULL,                 -- 'code' | 'lti' | 'gruppe'
   created TEXT NOT NULL,
   UNIQUE (auftrag_id, quelle, pseudonym)
 );
@@ -532,8 +532,13 @@ def _migration_12(db: sqlite3.Connection) -> None:
     db.execute("UPDATE classroom_views SET published=1 WHERE public_id IS NOT NULL")
 
 
+def _migration_13(db):
+    from .gruppen import schema
+    schema(db)
+
+
 MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
-              _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12)
+              _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

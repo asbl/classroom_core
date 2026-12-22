@@ -191,3 +191,26 @@ def test_migration_12_trennt_veroeffentlichung_und_stabile_public_id(tmp_path, m
             "SELECT id, public_id, published FROM classroom_views ORDER BY id").fetchall() == [
                 (12, "link", 1), (13, None, 0),
             ]
+
+
+def test_lerngruppen_upgrade_und_auftragsbindung(tmp_path, monkeypatch):
+    from classroom_core import gruppen
+    path = tmp_path / 'klasse.db'
+    with monkeypatch.context() as mp:
+        mp.setattr(db, 'MIGRATIONS', db.MIGRATIONS[:12])
+        with closing(db.connect(path)) as old:
+            old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                           VALUES(1,'admin','test','2026','admin')""")
+            old.execute("""INSERT INTO classroom_auftraege(id,lehrer_id,code_hash,titel,positionen,expires,created)
+                           VALUES(1,1,'hash','Test','[]','2099','2026')""")
+    with closing(db.connect(path)) as conn:
+        for table in gruppen.TABELLEN:
+            assert not conn.execute(f'SELECT * FROM {table}').fetchall()
+        conn.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'6a')")
+        conn.execute("INSERT INTO classroom_gruppenauftraege(auftrag,gruppe) VALUES(1,1)")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM classroom_gruppen")
+        conn.execute("DELETE FROM classroom_auftraege")
+        assert not conn.execute("SELECT * FROM classroom_gruppenauftraege").fetchall()
+        conn.execute("DELETE FROM classroom_gruppen")
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

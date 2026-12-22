@@ -207,6 +207,9 @@ def create_auftrag(db: sqlite3.Connection, settings: Settings, *, lehrer_id: int
                             db.execute("INSERT INTO classroom_dateiaufgaben VALUES(?)", (cur.lastrowid,))
                         for mid in set(ziel or ()):
                             db.execute("INSERT INTO classroom_zielgruppe VALUES(?,?)", (cur.lastrowid, mid))
+                        if "lernstand5" in ausgabe:
+                            from .lernstand5 import verknuepfen
+                            verknuepfen(db, cur.lastrowid, ziel, ausgabe["lernstand5"])
             break
         except sqlite3.IntegrityError:
             if lti_ref:

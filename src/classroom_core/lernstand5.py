@@ -27,3 +27,32 @@ def schema(db):
         operationen INTEGER NOT NULL CHECK(operationen BETWEEN 0 AND 14),
         zahlen INTEGER NOT NULL CHECK(zahlen BETWEEN 0 AND 14),
         UNIQUE(mitglied,datum)) STRICT""")
+
+
+def foerder_schema(db):
+    # Ein gemeinsamer Auftrag kann auf unterschiedlichen Testterminen beruhen.
+    # Beim Löschen des Tests bleibt der Auftrag ohne dessen Daten bestehen.
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_lernstand5_auftraege (
+        auftrag INTEGER NOT NULL,
+        mitglied INTEGER NOT NULL,
+        erhebung INTEGER REFERENCES classroom_lernstand5(id) ON DELETE SET NULL,
+        PRIMARY KEY(auftrag,mitglied),
+        FOREIGN KEY(auftrag,mitglied) REFERENCES classroom_zielgruppe(auftrag,mitglied) ON DELETE CASCADE
+    ) STRICT""")
+    db.execute("""CREATE INDEX IF NOT EXISTS idx_lernstand5_auftrag_erhebung
+        ON classroom_lernstand5_auftraege(erhebung)""")
+
+
+def verknuepfen(db, auftrag, ziel, erhebungen):
+    """Innerhalb der Auftragsvergabe prüfen und binden, auch bei parallelem Nachtest."""
+    from .classroom_basis import ClassroomError
+
+    if not ziel or set(ziel) != set(erhebungen):
+        raise ClassroomError(409, "Die Auswahl der Teilnehmenden hat sich geändert.")
+    for mid, ident in erhebungen.items():
+        row = db.execute("""SELECT id FROM classroom_lernstand5 WHERE mitglied=?
+            ORDER BY datum DESC LIMIT 1""", (mid,)).fetchone()
+        if not row or row[0] != ident:
+            raise ClassroomError(409, "Der Lernstand hat sich geändert. Bitte die Förderung erneut planen.")
+        db.execute("""INSERT INTO classroom_lernstand5_auftraege(auftrag,mitglied,erhebung)
+                      VALUES(?,?,?)""", (auftrag, mid, ident))

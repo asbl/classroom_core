@@ -552,9 +552,14 @@ def _migration_16(db):
     schema(db)
 
 
+def _migration_17(db):
+    from .lernstand5 import foerder_schema
+    foerder_schema(db)
+
+
 MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
               _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13, _migration_14,
-              _migration_15, _migration_16)
+              _migration_15, _migration_16, _migration_17)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

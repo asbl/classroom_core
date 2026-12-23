@@ -3,6 +3,8 @@
 - `cleanup_expired` läuft beim App-Start und auf POST /api/admin/cleanup (Bearer PUBLISH_KEY):
   Events + xAPI-Statements + Code-Zeile aller abgelaufenen Codes. Export für die Lehrkraft
   vorher über /lehrkraft/export.* (Doku verweist darauf).
+- Lernstandsdaten gelten nur für das laufende Schuljahr: ab dem 1. August werden frühere
+  Erhebungen samt Verlauf und Nachtestvergleichen gelöscht.
 - `purge_code_data` löscht die Daten eines einzelnen Codes sofort (beim Sperren via
   /api/admin/codes/revoke oder online im Lehrkraftbereich via /lehrkraft/code/{id}/entfernen);
   die Code-Zeile bleibt bis zum Ablauf als Label bestehen.
@@ -35,7 +37,7 @@ def purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
 
 
 def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
-    from .lernstand5 import foerderverlauf_sichern
+    from .lernstand5 import foerderverlauf_sichern, schuljahr_bereinigen
     from .rueckmeldungen import bereinigen
 
     today = today or date.today().isoformat()
@@ -51,6 +53,7 @@ def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
         for auftrag_id in abgelaufene_auftraege:
             db.execute("DELETE FROM kompetenztest_attempts WHERE owner LIKE ?", (f"cr:{auftrag_id}:%",))
         foerderverlauf_sichern(db, today)
+        erhebungen = schuljahr_bereinigen(db, today)
         bereinigen(db, today)
         classroom = db.execute("DELETE FROM classroom_auftraege WHERE expires < ?", (today,)).rowcount
     purged = len(expired)
@@ -59,5 +62,7 @@ def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
     if classroom:
         LOG.info("cleanup: %d abgelaufene Classroom-Aufträge samt Daten gelöscht (Stichtag %s)",
                  classroom, today)
+    if erhebungen:
+        LOG.info("cleanup: %d Lernstandserhebungen früherer Schuljahre gelöscht (Stichtag %s)", erhebungen, today)
     return {"date": today, "deleted_codes": purged, "deleted_code_ids": expired,
             "deleted_classroom_auftraege": classroom}

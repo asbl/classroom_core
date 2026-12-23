@@ -130,3 +130,40 @@ def test_rundenstand_nach_bereich_und_schultag():
                     (2, "2025-01-04", Rundensumme(1, 4, 0, 0)),
                     (4, "2025-01-03", Rundensumme(1, 3, 2, None))]
     assert tage[2][2].plus(Rundensumme(1, 4, 2, 2)) == Rundensumme(2, 7, 4, None)
+
+
+def test_schuljahresgrenzen():
+    from classroom_core.lernstand5 import schuljahresbeginn, verlauf_bis
+    assert schuljahresbeginn("2026-07-31") == "2025-08-01"
+    assert schuljahresbeginn("2026-08-01") == "2026-08-01"
+    assert schuljahresbeginn("2027-03-01") == "2026-08-01"
+    assert verlauf_bis("2026-12-01") == "2027-03-01"
+    assert verlauf_bis("2027-07-01") == "2027-07-31"
+    assert verlauf_bis("2027-07-31") == "2027-07-31"
+    assert verlauf_bis("2027-08-01") == "2027-10-30"
+
+
+def test_cleanup_loescht_erhebungen_frueherer_schuljahre(tmp_path):
+    from contextlib import closing
+    from classroom_core import db
+    from classroom_core.cleanup import cleanup_expired
+
+    with closing(db.connect(tmp_path / "jahr.db")) as conn:
+        conn.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                        VALUES(1,'admin','test','2026','admin')""")
+        conn.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'5a')")
+        conn.execute("INSERT INTO classroom_mitglieder(gruppe,kuerzel) VALUES(1,'Igel')")
+        conn.execute("""INSERT INTO classroom_lernstand5
+            (mitglied,datum,subtraktion,multiplikation,division,operationen,zahlen)
+            VALUES(1,'2026-09-10',1,2,3,14,9),(1,'2027-07-31',2,3,3,14,9)""")
+        conn.execute("""INSERT INTO classroom_lernstand5_verlauf(erhebung,vergabe,ende,bis,erledigt,uebungen)
+            SELECT id,datum,datum,'2099-01-01',0,'[]' FROM classroom_lernstand5""")
+        conn.commit()
+
+        cleanup_expired(conn, "2027-07-31")
+        assert conn.execute("SELECT count(*) FROM classroom_lernstand5").fetchone() == (2,)
+        cleanup_expired(conn, "2027-08-01")
+        assert not conn.execute("SELECT * FROM classroom_lernstand5").fetchall()
+        assert not conn.execute("SELECT * FROM classroom_lernstand5_verlauf").fetchall()
+        # Gruppe und Kürzel bleiben für das neue Schuljahr bestehen.
+        assert conn.execute("SELECT kuerzel FROM classroom_mitglieder").fetchall() == [("Igel",)]

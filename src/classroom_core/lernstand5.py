@@ -1,6 +1,6 @@
 """Lernstand 5 Mathematik, Auswertungsregeln der Lernstand21-Vorlage."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import json
 import re
 from typing import NamedTuple
@@ -23,6 +23,24 @@ def stufen(punkte):
     return (*("Lücken" if p < 3 else "ok" for p in punkte[:3]),
             "1a" if op < 4 else "1b" if op < 6 else "2" if op < 11 else "3",
             "1" if zahl < 5 else "2a" if zahl < 8 else "2b" if zahl < 11 else "3")
+
+
+# Schülerdaten aus dem Lernstand bleiben höchstens für das laufende Schuljahr gespeichert.
+def schuljahresbeginn(heute):
+    """1. August des Schuljahres, in dem `heute` liegt (ISO-Datum)."""
+    tag = date.fromisoformat(heute)
+    return f"{tag.year if tag.month >= 8 else tag.year - 1}-08-01"
+
+
+def verlauf_bis(ende):
+    """Ende des Einzelverlaufs: VERLAUF_TAGE nach Auftragsende, höchstens bis zum 31. Juli."""
+    ende = date.fromisoformat(ende)
+    return min(ende + timedelta(days=VERLAUF_TAGE), date(ende.year + (ende.month >= 8), 7, 31)).isoformat()
+
+
+def schuljahr_bereinigen(db, heute):
+    """Löscht Erhebungen früherer Schuljahre; Verlauf, Tageswerte und Vergleiche hängen daran."""
+    return db.execute("DELETE FROM classroom_lernstand5 WHERE datum < ?", (schuljahresbeginn(heute),)).rowcount
 
 
 def schema(db):
@@ -213,8 +231,8 @@ def foerderverlauf_sichern(db, heute):
     for row in foerderdaten(db, heute, abgelaufen=True):
         uebungen, tage = rundenstand(json.loads(row.bereiche), json.loads(row.runden))
         eintrag = db.execute("""INSERT INTO classroom_lernstand5_verlauf
-            (erhebung,vergabe,ende,bis,erledigt,uebungen) VALUES(?,?,?,date(?,?),?,?)""",
-            (row.test, schultag(row.start).isoformat(), row.ende, row.ende, f"+{VERLAUF_TAGE} days", row.erledigt,
+            (erhebung,vergabe,ende,bis,erledigt,uebungen) VALUES(?,?,?,?,?,?)""",
+            (row.test, schultag(row.start).isoformat(), row.ende, verlauf_bis(row.ende), row.erledigt,
              json.dumps(uebungen)))
         if row.mit_tageswerten:
             db.execute("INSERT INTO classroom_lernstand5_tageswerte(verlauf,werte) VALUES(?,?)",

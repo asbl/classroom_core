@@ -39,7 +39,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from .model import Catalog, Collection, ContentItem, ContentVersion, Placement, PlacementRef, Section, thaw
-from .schema_v1 import einsatz_key, lernapp_id, lernapp_pfad, stunden_id, test_id, test_pfad, webroot_pfad
+from .schema_v1 import EIGENE_HOSTS, einsatz_key, lernapp_id, lernapp_pfad, stunden_id, test_id, test_pfad, webroot_pfad
 
 SLOTS = ("material", "uebungen", "foerder")
 _CATEGORY = {"material": "material", "uebungen": "exercise", "foerder": "support"}
@@ -51,9 +51,12 @@ _ITEM_FIELDS = {
     "uebungen": {"subject": "subject", "topic_id": "topic", "subtopic": "subtopic"},
     "foerder": {"titel": "title"},
 }
-_VERSION_KEYS = {"material": ("pdf", "thumb", "html", "sha256", "v"), "uebungen": ("v", "sha256"),
+_VERSION_KEYS = {"material": ("pdf", "thumb", "html", "url", "quelle", "deck", "html_art", "hashes", "artifacts",
+                              "sha256", "v"), "uebungen": ("v", "sha256"),
                  "foerder": ("pdf",)}
-_FILE_ROLES = ("pdf", "thumb", "html")
+_FILE_ROLES = ("pdf", "thumb", "html", "url", "quelle", "deck")
+# Dürfen auch woanders hinzeigen (fremde Seite, Betrachter mit Parametern) und bleiben dann Angaben.
+_VERWEIS_ROLES = ("url", "quelle", "deck")
 _UEBUNG_INHALT = frozenset({"app", "app_thema", "subject", "topic_id", "subtopic"})
 _MATERIAL_EINSATZ = frozenset({"name", "zu"})
 _STUNDE = {"titel": "title", "datum": "date", "due": "due", "lerngruppe": "group", "thema": "topic",
@@ -87,12 +90,28 @@ def datei_pfad(href: str, scope: str) -> str:
     return urlunsplit(urlsplit(href)._replace(fragment="")) if pfad is None else pfad
 
 
+def _paketdatei(value: Any) -> bool:
+    """Verweis auf genau eine Datei des eigenen Bestands, ohne Parameter oder Sprungmarke."""
+    if not _text(value):
+        return False
+    try:
+        teile = urlsplit(value)
+    except ValueError:
+        return False
+    eigen = not (teile.scheme or teile.netloc) or teile.hostname in EIGENE_HOSTS
+    return eigen and not (teile.query or teile.fragment)
+
+
 def _identitaet(slot: str, entry: dict, scope: str) -> tuple[str, str | None, str | None]:
     """(material_id, player, startdatei) eines Eintrags."""
     if slot == "material":
         pdf = entry.get("pdf")
         if _text(pdf):
             return f"doc:{scope}:h-{_hash(datei_pfad(pdf, scope))}", None, None
+        # Ohne PDF trennt die Datei: `name` ist nur innerhalb einer Stunde eindeutig.
+        for feld in ("deck", "url"):
+            if _paketdatei(entry.get(feld)):
+                return f"doc:{scope}:h-{_hash(datei_pfad(entry[feld], scope))}", None, None
         return f"doc:{scope}:{_schluessel(entry.get('name'))}", None, None
     if slot == "foerder":
         return f"foerder:{scope}:{_schluessel(entry.get('id'))}", None, None
@@ -147,10 +166,14 @@ def _version(stand: dict, start: str | None, kennung: str) -> ContentVersion:
             felder["revision"] = value
         elif key == "sha256" and isinstance(value, str) and _SHA256_RE.fullmatch(value):
             felder["sha256"] = value
-        elif key in _FILE_ROLES and _text(value):
+        elif key in _FILE_ROLES and _text(value) and (key not in _VERWEIS_ROLES or _paketdatei(value)):
             dateien.append({"role": key, "href": value})
         else:
             props[key] = value
+    # Die Foliennavigation hat kein eigenes Manifestfeld, gehört aber zum Stand.
+    for artefakt in stand.get("artifacts") or ():
+        if artefakt.get("role") == "script":
+            dateien.append({"role": "script", "href": artefakt["path"]})
     return ContentVersion(version=kennung, entry=start, files=dateien, props=props, **felder)
 
 
@@ -372,6 +395,7 @@ def version_fields_v1(version: ContentVersion, *, source_files: dict | None = No
             raise ValueError("Quellpfade passen nicht zur Version.")
         dateien = {role: source_files[role] for role in dateien}
     kanonisch = dict(dateien)
+    kanonisch.pop("script", None)   # steht im Manifest nur im Artefaktplan
     if version.revision is not None:
         kanonisch["v"] = version.revision
     if version.sha256 is not None:

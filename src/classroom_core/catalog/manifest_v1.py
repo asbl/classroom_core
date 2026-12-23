@@ -15,6 +15,7 @@ Material-`name` und `zu` gelten nur innerhalb einer Stunde.
 Stabile Material-IDs:
 - Online-Übung mit Lernapp: `lernapp:<datei>` (wie player/catalog.py); Kopien in anderen
   Verzeichnissen sind Versionen desselben Inhalts
+- Kompetenztest: `test:<klasse>:<name>` (kompetenztest.py)
 - andere Online-Übung: `extern:h-<hash der URL ohne Query>`
 - Material: `doc:<klasse>:h-<hash des normalisierten PDF-Pfads>` (Pfad relativ zum Webroot,
   gleich ob als relativer, absoluter Pfad oder als URL der Materialdomain angegeben)
@@ -38,7 +39,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from .model import Catalog, Collection, ContentItem, ContentVersion, Placement, PlacementRef, Section, thaw
-from .schema_v1 import einsatz_key, lernapp_id, lernapp_pfad, stunden_id, webroot_pfad
+from .schema_v1 import einsatz_key, lernapp_id, lernapp_pfad, stunden_id, test_id, test_pfad, webroot_pfad
 
 SLOTS = ("material", "uebungen", "foerder")
 _CATEGORY = {"material": "material", "uebungen": "exercise", "foerder": "support"}
@@ -105,6 +106,9 @@ def _identitaet(slot: str, entry: dict, scope: str) -> tuple[str, str | None, st
     app = None if (teile.scheme or teile.netloc) else lernapp_pfad(teile.path, scope)
     if app:
         return lernapp_id(app[0]), "lernapp", app[1]
+    test = None if (teile.scheme or teile.netloc) else test_pfad(teile.path, scope)
+    if test:
+        return test_id(test[0], test[1]), "test", test[2]
     return f"extern:h-{_hash(urlunsplit(teile._replace(query='', fragment='')))}", None, None
 
 

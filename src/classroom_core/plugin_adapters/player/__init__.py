@@ -16,6 +16,8 @@ class PlayerAdapter:
     translate: Callable[[Any, str], list] | None = None
     resolve: Callable[[str, str, str], Any] | None = None
     factory: Callable[[], Any] | None = None
+    # Wie resolve, aber mit Settings statt Webroot: für Inhalte, die auch in Releases liegen.
+    locate: Callable[[Any, str, str], Any] | None = None
 
 
 _REGISTRY: dict[str, PlayerAdapter] = {}
@@ -36,12 +38,13 @@ def _load_defaults() -> None:
     with _LOCK:
         if _LOADED:
             return
-        from . import catalog, legacy, xapi
+        from . import catalog, legacy, test, xapi
         for adapter in (
             PlayerAdapter(legacy.PLAYER_LEGACY, legacy.translate_legacy,
                           catalog.legacy_material_fuer_href, legacy.LegacyLernappPlayer),
             PlayerAdapter(xapi.PLAYER_H5P, xapi.translate_xapi,
                           catalog.h5p_material_fuer_href),
+            PlayerAdapter(test.PLAYER_TEST, legacy.translate_legacy, locate=test.test_material_fuer_href),
         ):
             _REGISTRY.setdefault(adapter.name, adapter)
         _LOADED = True
@@ -71,9 +74,13 @@ def translate_with(name: str, raw: Any, attempt_id: str) -> list:
     return translate(raw, attempt_id)
 
 
-def resolve_material(webroot: str, href: str, version: str = "1") -> Any | None:
+def resolve_material(webroot: str, href: str, version: str = "1", *, settings: Any = None) -> Any | None:
     """Löst eine URL über die registrierten Format-Resolver auf."""
     for item in adapters().values():
+        if item.locate is not None and settings is not None:
+            material = item.locate(settings, href, version)
+            if material is not None:
+                return material
         if item.resolve is None:
             continue
         material = item.resolve(webroot, href, version)

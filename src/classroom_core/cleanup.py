@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from datetime import date
 
 LOG = logging.getLogger("online-material.cleanup")
@@ -21,6 +22,7 @@ LOG = logging.getLogger("online-material.cleanup")
 
 def _purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
     db.execute("DELETE FROM foerder_empfaenger WHERE code_id = ?", (code_id,))
+    db.execute("DELETE FROM kompetenztest_attempts WHERE owner LIKE ?", (f"code:{code_id}:%",))
     events = db.execute("DELETE FROM events WHERE code_id = ?", (code_id,)).rowcount
     xapi = db.execute("DELETE FROM xapi_statements WHERE code_id = ?", (code_id,)).rowcount
     storage = db.execute("DELETE FROM user_storage WHERE code_id = ?", (code_id,)).rowcount
@@ -35,11 +37,16 @@ def purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
 def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
     today = today or date.today().isoformat()
     with db:
+        db.execute("DELETE FROM kompetenztest_attempts WHERE expires <= ?", (int(time.time()),))
         expired = [row[0] for row in db.execute("SELECT id FROM codes WHERE expires < ?", (today,))]
         for code_id in expired:
             _purge_code_data(db, code_id)
             db.execute("DELETE FROM codes WHERE id = ?", (code_id,))
         # Classroom-Aufträge samt Pseudonymen und Fortschritt (ON DELETE CASCADE, FK an in db.connect).
+        abgelaufene_auftraege = [row[0] for row in db.execute(
+            "SELECT id FROM classroom_auftraege WHERE expires < ?", (today,))]
+        for auftrag_id in abgelaufene_auftraege:
+            db.execute("DELETE FROM kompetenztest_attempts WHERE owner LIKE ?", (f"cr:{auftrag_id}:%",))
         classroom = db.execute("DELETE FROM classroom_auftraege WHERE expires < ?", (today,)).rowcount
     purged = len(expired)
     if purged:

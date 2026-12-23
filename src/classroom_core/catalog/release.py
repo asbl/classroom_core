@@ -715,7 +715,7 @@ class _ReaderStand:
             imported = normalize_paths_for_release(from_manifest_v1(manifest, record.scope))
             if (imported == record.catalog
                     and all(path.startswith(record.scope + "/") for path in record.artifacts)
-                    and all(imported.items[ref.placement.material_id].player == "lernapp"
+                    and all(imported.items[ref.placement.material_id].player in ("lernapp", "test")
                             for ref in imported.placement_refs() if ref.section.slug == "uebungen")):
                 return record.catalog, self.manifest_text
         except (ValueError, KeyError, TypeError, AttributeError) as error:

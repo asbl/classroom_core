@@ -60,6 +60,11 @@ geben keinen Zugriff auf individuellen UserStorage. Die Anwendung verwaltet
 lokale Stände selbst. Ablaufbereinigung läuft beim Start und alle sechs Stunden.
 Keine realen Daten, Zugangscodes oder Konfigurationsdateien in Issues oder Tests.
 
+## Kompetenztests
+
+Neuer Inhaltstyp `classroom.test/1` für automatisch ausgewertete Diagnoseaufgaben in Material und Aufträgen:
+[Format und Einbindung](docs/kompetenztest.md).
+
 ## Inhaltskatalog `classroom.catalog/1`
 
 Classroom ist die einzige schreibende Instanz für Inhalte; Material und Kurse werden

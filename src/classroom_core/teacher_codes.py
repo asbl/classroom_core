@@ -209,7 +209,7 @@ def _selbstdiagnose(app, row, manifest) -> str:
             for z in b["zeilen"] if z["wert"] or z["n"])
         out.append(f"<h2>Selbsteinschätzung: {_e(b['bogen']['titel'])}</h2>"
                    "<div class='tablewrap'><table><tr><th>Nr.</th><th>Ich kann …</th><th>Einschätzung</th>"
-                   f"<th>Übungen ohne Hilfe</th><th>Abgleich</th></tr>{zeilen}</table></div>")
+                   f"<th>Test bzw. Übungen ohne Hilfe</th><th>Abgleich</th></tr>{zeilen}</table></div>")
     return "".join(out)
 
 

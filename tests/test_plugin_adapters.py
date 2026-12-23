@@ -48,14 +48,14 @@ def test_player_registry_laedt_standards_und_eigene_adapter():
 
     registry.reset_for_tests()
     try:
-        assert set(registry.adapters()) == {"lernapp", "h5p"}
+        assert set(registry.adapters()) == {"lernapp", "h5p", "test"}
         registry.register(registry.PlayerAdapter(
             "eigenformat",
             translate=lambda raw, attempt_id: [{"raw": raw, "attempt_id": attempt_id}],
             resolve=lambda webroot, href, version: {"href": href, "version": version},
         ))
 
-        assert set(registry.adapters()) == {"lernapp", "h5p", "eigenformat"}
+        assert set(registry.adapters()) == {"lernapp", "h5p", "test", "eigenformat"}
         assert registry.translate_with("eigenformat", "nachricht", "try-1") == [
             {"raw": "nachricht", "attempt_id": "try-1"},
         ]

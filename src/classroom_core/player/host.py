@@ -35,7 +35,7 @@ from ..classroom_basis import (
     _token_aus_request,
     get_auftrag,
     get_pseudonym_id,
-    position_url,
+    position_href,
 )
 
 MAX_MESSAGES = 1000
@@ -105,16 +105,12 @@ async def post_attempt(request: Request, settings, db: sqlite3.Connection) -> JS
     position = auftrag["positionen"][pos]
     if not isinstance(href, str):
         return JSONResponse({"detail": "href fehlt."}, status_code=400, headers=SECURITY_HEADERS)
-    erwartet = position_url(position)
-    try:
-        target = urlsplit(href)
-    except ValueError:
-        return JSONResponse({"detail": "Ungültige Adresse."}, status_code=400, headers=SECURITY_HEADERS)
-    if target.scheme or target.netloc or target.path != urlsplit(erwartet).path:
+    if not position_href(position, href):
         return JSONResponse({"detail": "href passt nicht zur Position des Auftrags."}, status_code=400,
                             headers=SECURITY_HEADERS)
+    target = urlsplit(href)
     version = str(position.get("v") or "1")
-    material = resolve_material(settings.webroot, target.path, version=version)
+    material = resolve_material(settings.webroot, target.path, version=version, settings=settings)
     if material is None:
         return JSONResponse({"detail": "href ist kein Katalog-Material."}, status_code=400,
                             headers=SECURITY_HEADERS)

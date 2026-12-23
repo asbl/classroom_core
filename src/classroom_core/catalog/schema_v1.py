@@ -356,6 +356,18 @@ class _Skripte(HTMLParser):
             self.quellen.append(dict(attrs).get("src"))
 
 
+def betrachter_summe(ordner: Path) -> str:
+    """Prüfsumme des Folienbetrachters im Klassenordner, wie der Paketbau sie in `hashes.viewer` schreibt."""
+    summen = {}
+    for pfad in sorted((ordner / "viewer/excalideck").rglob("*")):
+        if pfad.is_file():
+            with pfad.open("rb") as datei:
+                summen[pfad.relative_to(ordner).as_posix()] = hashlib.file_digest(datei, "sha256").hexdigest()
+    if "viewer/excalideck/index.html" not in summen or not any(name.endswith(".js") for name in summen):
+        raise ValueError("Present-App unvollständig.")
+    return hashlib.sha256(json.dumps(summen, sort_keys=True).encode()).hexdigest()
+
+
 def pruefe_material_dateien_v1(manifest: dict, ordner: Path) -> None:
     """Prüft den entpackten Klassenordner gegen Prüfsummen, Foliennavigation und Betrachter.
 
@@ -380,16 +392,7 @@ def pruefe_material_dateien_v1(manifest: dict, ordner: Path) -> None:
             raise ValueError("Foliennavigation fehlt oder ist veraltet.")
         return skript.as_posix()
 
-    @cache
-    def betrachter():
-        summen = {}
-        for pfad in sorted((ordner / "viewer/excalideck").rglob("*")):
-            if pfad.is_file():
-                name = pfad.relative_to(ordner).as_posix()
-                summen[name] = digest(name)
-        if "viewer/excalideck/index.html" not in summen or not any(name.endswith(".js") for name in summen):
-            raise ValueError("Present-App unvollständig.")
-        return hashlib.sha256(json.dumps(summen, sort_keys=True).encode()).hexdigest()
+    betrachter = cache(lambda: betrachter_summe(ordner))
 
     for stunde in manifest["stunden"]:
         for item in stunde.get("material", []):

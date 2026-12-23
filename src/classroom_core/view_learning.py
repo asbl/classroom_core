@@ -145,6 +145,22 @@ def _test_befehl(who, payload, data, action, db):
                                            "version": action.get("version", ""), "data": event}}
 
 
+def _seite(catalog, ref, flags):
+    """HTML-Lesefassung, Folien oder Deck eines freigegebenen Materials; fremde Adressen nicht."""
+    item = catalog.items[ref.placement.material_id]
+    if (item.category not in ("material", "support") or item.kind not in ("presentation", "qmd")
+            or flags.get("lizenz_gesperrt") or flags.get("online") is False):
+        return None
+    version = catalog.version_of(ref.placement)
+    dateien = {datei.role: datei.href for datei in version.files}
+    url = flags.get("url")
+    if not isinstance(url, str) or not ("url" in dateien or "deck" in dateien):
+        return None
+    betrachter = (version.props.get("hashes") or {}).get("viewer") if "deck" in dateien else None
+    return {"seite": url, "betrachter": betrachter,
+            "aktion": "Präsentieren" if item.kind == "presentation" else "Lesen"}
+
+
 def learning_content(root, view, group, token=None, operation=None, *, db, who=None, payload=None):
     """Erneut gegen die aktuelle Auswahl prüfen, auch bei direkten Dateiabrufen."""
     if token is not None and who is None:
@@ -161,6 +177,7 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
     gespeichert = view_diagnose(db, who["id"]) if who and who["kind"] == "einzeln" else {}
     actions, targets, extras = {}, {}, {}
     parents, operation_meta, tests = {}, {}, {}
+    seiten = {}
     diagnose_seen = set()
     for ref in catalog.placement_refs():
         if ref.section.hidden or not group_matches(ref.collection.group, group):
@@ -189,6 +206,12 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
             if record:
                 extras.setdefault(parent, {}).setdefault("solutions", []).append(record)
             continue
+        seite = _seite(catalog, ref, flags)
+        if seite:
+            kennung = hashlib.sha256(f"{selected}/{key}/seite".encode()).hexdigest()
+            extras.setdefault(key, {})["seite"] = {"token": kennung, "aktion": seite["aktion"]}
+            seiten[kennung] = {"release": selected, "einsatz": key, "seite": seite["seite"],
+                               "betrachter": seite["betrachter"]}
         target = _target(catalog, ref)
         if target:
             href, query, progress = target
@@ -288,6 +311,11 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
                     raise LearningInputError("Ungültige Einschätzung.")
                 return {"storage": False, "stunde": lesson["event"], "data": data, "werte": werte}
         raise ReleaseNotFoundError("Material nicht verfügbar.")
+    if operation == "seite":
+        sichtbare = {entry["seite"]["token"] for lesson in filtered for entry in entries(lesson) if "seite" in entry}
+        if token not in sichtbare:
+            raise ReleaseNotFoundError("Material nicht verfügbar.")
+        return seiten[token]
     for lesson in filtered:
         for entry in entries(lesson):
             candidates = [entry]

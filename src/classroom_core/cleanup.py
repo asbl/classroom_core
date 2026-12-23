@@ -35,6 +35,8 @@ def purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
 
 
 def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
+    from .lernstand5 import foerderverlauf_sichern
+
     today = today or date.today().isoformat()
     with db:
         db.execute("DELETE FROM kompetenztest_attempts WHERE expires <= ?", (int(time.time()),))
@@ -47,6 +49,7 @@ def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
             "SELECT id FROM classroom_auftraege WHERE expires < ?", (today,))]
         for auftrag_id in abgelaufene_auftraege:
             db.execute("DELETE FROM kompetenztest_attempts WHERE owner LIKE ?", (f"cr:{auftrag_id}:%",))
+        foerderverlauf_sichern(db, today)
         classroom = db.execute("DELETE FROM classroom_auftraege WHERE expires < ?", (today,)).rowcount
     purged = len(expired)
     if purged:

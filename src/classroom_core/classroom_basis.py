@@ -361,9 +361,10 @@ def put_fortschritt(db: sqlite3.Connection, pseudonym_id: int, pos: int,
     daten = json.dumps(zaehler, ensure_ascii=False)
     with db:
         if feedback is not None:
-            db.execute("INSERT INTO classroom_feedback VALUES (?,?,?,?) ON CONFLICT(pseudonym_id,pos) "
-                       "DO UPDATE SET wert=excluded.wert, kommentar=excluded.kommentar",
-                       (pseudonym_id, pos, feedback['wert'], feedback.get('text', '').strip()))
+            db.execute("INSERT INTO classroom_feedback(pseudonym_id,pos,wert,kommentar,grund) VALUES (?,?,?,?,?) ON CONFLICT(pseudonym_id,pos) "
+                       "DO UPDATE SET wert=excluded.wert, kommentar=excluded.kommentar, grund=excluded.grund",
+                       (pseudonym_id, pos, feedback['wert'], feedback.get('text', '').strip(),
+                        feedback.get('grund') or ''))
             db.execute("INSERT OR IGNORE INTO classroom_fortschritt VALUES (?,?, 'offen', '{}', ?)",
                        (pseudonym_id, pos, jetzt))
             return
@@ -381,11 +382,12 @@ def put_fortschritt(db: sqlite3.Connection, pseudonym_id: int, pos: int,
 
 
 def get_fortschritt(db: sqlite3.Connection, pseudonym_id: int) -> list[dict]:
-    rows = db.execute("SELECT pos,status,zaehler,updated,wert FROM classroom_fortschritt "
+    rows = db.execute("SELECT pos,status,zaehler,updated,wert,grund FROM classroom_fortschritt "
                       "LEFT JOIN classroom_feedback USING(pseudonym_id,pos) WHERE pseudonym_id=? ORDER BY pos",
                       (pseudonym_id,))
     return [{"pos": pos, "status": status, "zaehler": json.loads(daten), "updated": zeit,
-             **({"feedback": wert} if wert else {})} for pos, status, daten, zeit, wert in rows]
+             **({"feedback": wert} if wert else {}), **({"grund": grund} if grund else {})}
+            for pos, status, daten, zeit, wert, grund in rows]
 
 
 def fortschrittsmatrix(db: sqlite3.Connection, auftrag_id: int, n_pos: int) -> list[dict]:

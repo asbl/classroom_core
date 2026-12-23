@@ -26,6 +26,9 @@ def material_export(db, webroot, klasse=None):
                 stimmen.append({'klasse': name, 'stunde': material['stunde'], 'material': material['material'],
                                 **bewertung(material['hilfreich'], material['nicht_hilfreich'])})
                 je_blatt[material['stunde'], material['material']] = stimmen[-1]
+            elif material['uebung']:
+                stimmen.append({'klasse': name, 'stunde': material['stunde'], 'set_id': material['material'],
+                                **bewertung(material['hilfreich'], material['nicht_hilfreich'])})
         zuordnung = {}
         for stunde_meta in (manifest or {}).get('stunden', []):
             kennung = stunden_id(stunde_meta)
@@ -148,8 +151,8 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         tageswerte(gruppe, tag, werte['selbst'], werte['geloest'] - werte['selbst'], werte['falsch'])
         if anzahl:
             verlauf[pid, pos].append(werte['selbst'] / anzahl)
-    for pos, status, wert, kommentar in db.execute(
-            'SELECT pos,status,wert,kommentar FROM classroom_fortschritt f JOIN classroom_pseudonyme p '
+    for pos, status, wert, kommentar, grund in db.execute(
+            'SELECT pos,status,wert,kommentar,grund FROM classroom_fortschritt f JOIN classroom_pseudonyme p '
             'ON p.id=f.pseudonym_id LEFT JOIN classroom_feedback USING(pseudonym_id,pos) '
             'WHERE p.auftrag_id=?', (auftrag_id,)):
         gruppe = gruppen[pos]
@@ -157,6 +160,8 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         gruppe['codes'] += int(status != 'offen')
         if wert:
             stimmen[pos][wert] += 1
+        if lokal and grund:
+            gruppe.setdefault('gruende', Counter())[grund] += 1
         if lokal and kommentar:
             gruppe.setdefault('kommentare', []).append(kommentar)
     for pos, gruppe in enumerate(gruppen):
@@ -164,6 +169,9 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         gruppe['titel'] = positionen[pos]['titel'] if lokal else gruppe['set_id']
         gruppe['feedback'] = bewertung(stimmen[pos]['hilfreich'], stimmen[pos]['nicht-hilfreich'])
         gruppe['zeitbasis'] = 'Rundenmittel je Aufgabe'
+        if lokal:
+            gruppe.setdefault('gruende', Counter())
+            gruppe['fehler_alle'] = Counter(gruppe['fehler'])
         gruppe['event_art'] = 'round'
         gruppe['aufgaben_art'] = 'aus_runden'
         paare = [reihe for (_, index), reihe in verlauf.items() if index == pos and len(reihe) > 1]
@@ -255,6 +263,8 @@ def auftragsmatrix_html(db, auftrag_id, positionen):
 
 
 def analyse_html(gruppen):
+    from .feedback import GRUENDE
+
     def quote(wert):
         return '—' if wert is None else f'{wert:.0%}'
 
@@ -279,7 +289,8 @@ def analyse_html(gruppen):
                   f'{zeit / 1000:.1f} s' if zeit else '—', f'{trend:+.1f} PP' if trend is not None else '—',
                   stimmen, ', '.join(f"{typ} ({zahl}; {100 * zahl / gruppe['n']:.1f} je 100)"
                                      for typ, zahl in gruppe['fehler'][:3] if gruppe['n']),
-                  ' · '.join(hinweise + gruppe.get('kommentare', []))]
+                  ' · '.join(hinweise + [f'{GRUENDE[g]}: {n}' for g, n in gruppe.get('gruende', {}).items() if g in GRUENDE]
+                             + gruppe.get('kommentare', []))]
         zeilen.append('<tr>' + ''.join(f'<td>{html.escape(str(wert))}</td>' for wert in felder) + '</tr>')
     return ('<h2>Übungsanalyse</h2><p>Quoten und Median ab drei Beobachtungen. Entwicklung: '
             'erste bis letzte Runde ohne Hilfe, ab drei vergleichbaren Teilnahmen, in Prozentpunkten. '

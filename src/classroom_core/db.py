@@ -624,12 +624,21 @@ def _migrate(db: sqlite3.Connection) -> None:
     db.execute('PRAGMA foreign_keys=ON')
 
 
+def _ergaenzen(db: sqlite3.Connection) -> None:
+    """Rein zusätzliche Tabellen ohne neue Schema-Nummer: Der vorige Stand öffnet die Datenbank weiter,
+    und die Nummernfolge bleibt für die noch nicht veröffentlichten Migrationen frei."""
+    from .rueckmeldungen import schema
+    with db:
+        schema(db)
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=30, check_same_thread=False, isolation_level=None,
                          factory=SynchronizedConnection)
     try:
         _migrate(db)
+        _ergaenzen(db)
         db.execute('PRAGMA journal_mode=WAL')
     except BaseException:
         db.close()

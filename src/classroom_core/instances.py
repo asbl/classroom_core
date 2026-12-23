@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from cryptography.fernet import InvalidToken
 
-from . import codes, gruppen
+from . import codes, gruppen, rueckmeldungen
 from .config import Settings
 from .db import DB_NAME, connect
 
@@ -28,7 +28,7 @@ CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'classroom_runden', 'classroom_feedback', 'classroom_sessions',
              'player_attempts', 'player_events', 'kompetenztest_attempts',
              'classroom_plugins', 'classroom_views', 'classroom_view_access',
-             *GRUPPENTABELLEN)
+             *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN)
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 
@@ -73,7 +73,7 @@ def copy_rows(database, product, snapshot, *, include_settings=True):
         # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
         columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
         old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]
-        if not old and table in ('classroom_runden', 'classroom_feedback', *GRUPPENTABELLEN):
+        if not old and table in ('classroom_runden', 'classroom_feedback', *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN):
             continue
         if set(columns) != set(old):
             raise RuntimeError(f'Abweichende Spalten: {table}')

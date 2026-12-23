@@ -187,6 +187,28 @@ def test_nachrichtengroesse_begrenzt(host):
     assert antwort == {"accepted": 0, "duplicate": 0, "rejected": 1}
 
 
+def test_cleanup_verwirft_nur_versuche_ohne_events(host):
+    from datetime import datetime, timedelta, timezone
+    from classroom_core.cleanup import cleanup_expired
+    client, settings, database, auftrag, auth, pid = host
+    alt = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec="seconds")
+    # alter Versuch ohne Events + alter Versuch mit Event + frischer Versuch ohne Events
+    database.execute("INSERT INTO player_attempts VALUES ('try-alt-leer', ?, '1:0', '{}', ?)",
+                     (pid, alt))
+    database.execute("INSERT INTO player_attempts VALUES ('try-alt-mit', ?, '1:0', '{}', ?)",
+                     (pid, alt))
+    database.execute("INSERT INTO player_events VALUES ('try-alt-mit', 'e1', 'started', '{}', ?)",
+                     (alt,))
+    launch = _attempt(client, auth)   # frischer Versuch ohne Events
+    database.commit()
+    ergebnis = cleanup_expired(database)
+    assert ergebnis["deleted_player_attempts"] == 1
+    verbleibend = {r[0] for r in database.execute("SELECT attempt_id FROM player_attempts")}
+    assert "try-alt-leer" not in verbleibend
+    assert "try-alt-mit" in verbleibend          # Lernstatistik bleibt erhalten
+    assert launch["attempt_id"] in verbleibend   # frische Versuche bleiben
+
+
 def test_attempt_bindet_query_und_embed(host):
     client, settings, database, _, _, _ = host
     auftrag, _ = create_auftrag(

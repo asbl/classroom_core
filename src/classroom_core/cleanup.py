@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 LOG = logging.getLogger("online-material.cleanup")
 
@@ -56,6 +56,14 @@ def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
         erhebungen = schuljahr_bereinigen(db, today)
         bereinigen(db, today)
         classroom = db.execute("DELETE FROM classroom_auftraege WHERE expires < ?", (today,)).rowcount
+        # Player-Versuche ohne Events (Dialog geöffnet, nie gespielt) nach 7 Tagen verwerfen;
+        # Versuche MIT Events bleiben bis zum Auftragsablauf erhalten (Lernstatistik).
+        stale = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
+        player = db.execute(
+            "DELETE FROM player_attempts WHERE erstellt < ? AND NOT EXISTS"
+            " (SELECT 1 FROM player_events pe WHERE pe.attempt_id = player_attempts.attempt_id)",
+            (stale,),
+        ).rowcount
     purged = len(expired)
     if purged:
         LOG.info("cleanup: %d abgelaufene Codes samt Daten gelöscht (Stichtag %s)", purged, today)
@@ -64,5 +72,7 @@ def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
                  classroom, today)
     if erhebungen:
         LOG.info("cleanup: %d Lernstandserhebungen früherer Schuljahre gelöscht (Stichtag %s)", erhebungen, today)
+    if player:
+        LOG.info("cleanup: %d Player-Versuche ohne Events gelöscht", player)
     return {"date": today, "deleted_codes": purged, "deleted_code_ids": expired,
-            "deleted_classroom_auftraege": classroom}
+            "deleted_classroom_auftraege": classroom, "deleted_player_attempts": player}

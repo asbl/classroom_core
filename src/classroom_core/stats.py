@@ -103,6 +103,22 @@ def err_codes(d) -> list:
     return [e for e in err if isinstance(e, str) and ERR_RE.fullmatch(e)][:10] if isinstance(err, list) else []
 
 
+def runden_zahlen(d) -> tuple[int, int, int] | None:
+    """(ohne Hilfe richtig, mit Hilfe richtig, gesamt) eines Rundenergebnisses oder None."""
+    correct, total, with_help = d.get("correct"), d.get("total"), d.get("withHelp", 0)
+    if (type(correct) is not int or type(total) is not int or type(with_help) is not int
+            or not 0 <= correct or not 0 < total <= 10000 or not 0 <= with_help or correct + with_help > total):
+        return None
+    return correct, with_help, total
+
+
+def runden_fehler(d) -> dict[str, int]:
+    """Fehlertypen einer Runde: {typ: anzahl}, nur gültige Kennungen (Client-Daten)."""
+    errors = d.get("errors")
+    return {typ: n for typ, n in errors.items() if isinstance(typ, str) and ERR_RE.fullmatch(typ)
+            and type(n) is int and n > 0} if isinstance(errors, dict) else {}
+
+
 def task_stats(rows, mindex) -> dict:
     """rows: [(ts, set_id, stunde, data-json-string)] der type='task'-Events eines Codes."""
     s = {"n": 0, "ok0": 0, "okHint": 0, "wrong": 0, "rep": 0, "rep_ok0": 0,
@@ -293,22 +309,27 @@ def haeufigste_fehler(fehler, limit=8):
 
 
 def fehler_hotspots(db, klasse=None, limit: int = 8) -> list[tuple[str, int]]:
-    """Klassenweites Ranking der Fehlertypen über alle task-Events: [(typ, anzahl)] absteigend.
+    """Klassenweites Ranking der Fehlertypen über alle task-Events und die Runden der Materialansicht
+    (dort gibt es keine einzelnen task-Events): [(typ, anzahl)] absteigend.
     Gesperrte Codes ausgenommen, optional auf eine Klasse eingeschränkt. Gleiche Zählweise wie
     in task_stats/set_overview — auch Fehlversuche, die danach ohne Hilfe gelöst wurden."""
-    sql = ("SELECT e.data FROM events e JOIN codes c ON c.id = e.code_id"
-           " WHERE e.type = 'task' AND c.revoked = 0")
+    sql = ("SELECT e.type, e.data FROM events e JOIN codes c ON c.id = e.code_id"
+           " WHERE e.type IN ('task','round') AND c.revoked = 0")
     params: list = []
     if klasse:
         sql += " AND c.klasse = ?"
         params.append(klasse)
     fehler: dict[str, int] = {}
-    for (data_json,) in db.execute(sql, params):
+    for art, data_json in db.execute(sql, params):
         try:
             d = json.loads(data_json)
         except ValueError:
             continue
         if not isinstance(d, dict):
+            continue
+        if art == "round":
+            for e, n in (runden_fehler(d) if d.get("ansicht") else {}).items():
+                fehler[e] = fehler.get(e, 0) + n
             continue
         for e in err_codes(d):
             fehler[e] = fehler.get(e, 0) + 1
@@ -403,12 +424,10 @@ def round_overview(db, webroot, klasse=None) -> list[dict]:
             continue
         if not isinstance(data, dict):
             continue
-        correct, total = data.get("correct"), data.get("total")
-        with_help = data.get("withHelp", 0)
-        if (type(correct) is not int or type(total) is not int or type(with_help) is not int
-                or not 0 <= correct or not 0 < total <= 10000 or not 0 <= with_help
-                or correct + with_help > total):
+        zahlen = runden_zahlen(data)
+        if not zahlen:
             continue
+        correct, with_help, total = zahlen
         index = index_fuer(kl)
         meta = index.get((stunde or "", set_id), {})
         sid = meta.get("stunde", stunde or "")
@@ -437,11 +456,8 @@ def round_overview(db, webroot, klasse=None) -> list[dict]:
             o["zeit_n"] += total
         for typ in err_codes(data):
             o["fehler"][typ] = o["fehler"].get(typ, 0) + 1
-        errors = data.get("errors")
-        if isinstance(errors, dict):
-            for typ, count in errors.items():
-                if isinstance(typ, str) and ERR_RE.fullmatch(typ) and type(count) is int and count > 0:
-                    o["fehler"][typ] = o["fehler"].get(typ, 0) + count
+        for typ, count in runden_fehler(data).items():
+            o["fehler"][typ] = o["fehler"].get(typ, 0) + count
     groups = []
     for o in out.values():
         o["codes"] = len(o.pop("_code_ids"))

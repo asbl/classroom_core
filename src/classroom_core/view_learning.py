@@ -248,6 +248,10 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
         for lesson in filtered:
             for entry in entries(lesson):
                 candidate = entry.get(operation)
+                action = entry.get("action")
+                uebung = operation == "feedback" and not candidate and action and action.get("progress")
+                if uebung:
+                    candidate = action
                 if not candidate or candidate["token"] != token:
                     continue
                 if not isinstance(payload, dict):
@@ -256,15 +260,19 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
                     text = payload.get("text")
                     if text is not None and not isinstance(text, str):
                         raise LearningInputError("Ungültiger Feedback-Text.")
-                    data = {"material": entry["name"][:128], "titel": entry["title"][:200],
+                    stunde, set_id = einsatz_teile(action["progress"]) if uebung else (lesson["event"], None)
+                    data = {"material": (set_id or entry["name"])[:128], "titel": entry["title"][:200],
                             "wert": payload.get("wert")}
+                    if payload.get("grund") is not None:
+                        data["grund"] = payload["grund"]
                     if text and text.strip():
                         data["text"] = text.strip()[:280]
                     if who["kind"] == "klasse" and payload.get("geraet") is not None:
                         data["geraet"] = payload["geraet"]
                     if not feedback_event_gueltig(data):
                         raise LearningInputError("Ungültiges Feedback.")
-                    return {"stunde": lesson["event"], "data": data}
+                    return {"stunde": stunde, "set_id": set_id, "data": data,
+                            "version": action.get("version", "") if uebung else ""}
                 werte, vorher = payload.get("werte"), payload.get("vorher", {})
                 if not gueltige_werte(werte) or not gueltige_werte(vorher):
                     raise LearningInputError("Ungültige Einschätzung.")
@@ -333,8 +341,10 @@ def complete_round(db, who, command, result, event_id=None):
     """Runde und optional den Einzelcode-Lernstand atomar speichern."""
     event = _event(who, "round", event_id=event_id, set_id=command["set_id"],
                    stunde=command["stunde"], version=command["version"],
-                   data={key: result[key] for key in ("stars", "correct", "total", "withHelp", "durationMs")
-                         if key in result})
+                   # ansicht: Die Runde kommt ohne einzelne Aufgaben-Events und zählt deshalb selbst.
+                   data={"ansicht": 1} | {key: result[key] for key in
+                         ("stars", "correct", "total", "withHelp", "durationMs", "errors") if key in result})
+    result.pop("errors", None)      # Fehlertypen gehören nicht in den Lernstand
     result["ts"] = event["ts"]
 
     def write():
@@ -361,7 +371,8 @@ def complete_learning_action(db, who, operation, command):
         return {"ok": True, **save_diagnosis(db, who, command["bogen"], command["vorher"], command["werte"])}
     with db:
         _insert_event(db, who["id"], _event(
-            who, operation, stunde=command["stunde"], data=command["data"]))
+            who, operation, stunde=command["stunde"], set_id=command.get("set_id"),
+            version=command.get("version", ""), data=command["data"]))
     result = {"ok": True}
     if operation == "diagnose":
         result["value"] = command["werte"]

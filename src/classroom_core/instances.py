@@ -23,7 +23,8 @@ GRUPPENTABELLEN = (*gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC,
 CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt',
              'classroom_runden', 'classroom_feedback', 'classroom_sessions',
-             'player_attempts', 'player_events', 'classroom_plugins', 'classroom_views', 'classroom_view_access',
+             'player_attempts', 'player_events', 'kompetenztest_attempts',
+             'classroom_plugins', 'classroom_views', 'classroom_view_access',
              *GRUPPENTABELLEN)
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 

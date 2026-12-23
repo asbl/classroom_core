@@ -2,7 +2,7 @@
 
 Schema 1 ist Import- und Kompatibilitätsformat (ADR 0001). Hier liegen:
 
-- Prüfung eines Manifests beim Veröffentlichen (`pruefe_manifest_v1`)
+- Prüfung eines Manifests beim Veröffentlichen (`pruefe_manifest_v1`, Dateien: `pruefe_material_dateien_v1`)
 - Stundenkennungen und Einsatzschlüssel (`stunden_id`, `einsatz_key` …)
 - Auflösung von Datei- und App-Verweisen im Webroot (`webroot_pfad`, `lernapp_pfad`, `kurs_pfad`)
 - Material-IDs für Lernapps, Kompetenztests und H5P-Kurse (`lernapp_id`, `test_id`, `h5p_id`)
@@ -21,6 +21,9 @@ import re
 from collections import defaultdict
 from collections.abc import Container
 from datetime import date, datetime
+from functools import cache
+from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, unquote_plus, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -35,8 +38,8 @@ SCHULZEIT = ZoneInfo("Europe/Berlin")
 _APP_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/apps/([a-z0-9_]+)\.html")
 _KURS_PFAD_RE = re.compile(r"/(klasse-(?:katalog|\d{2}))/kurse/([a-z0-9][a-z0-9_-]{0,63})/?")
 _TEST_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/tests/([a-z0-9][a-z0-9-]{0,79})\.json")
-_MATERIALFELDER = ("name", "titel", "kind", "rolle", "gruppe", "zu", "pdf", "thumb", "url",
-                   "app_titel", "app_thema", "subject", "topic_id", "subtopic", "titel_alt", "thema_alt")
+_MATERIALFELDER = ("name", "titel", "kind", "rolle", "gruppe", "zu", "pdf", "thumb", "url", "quelle", "deck",
+                   "html_art", "app_titel", "app_thema", "subject", "topic_id", "subtopic", "titel_alt", "thema_alt")
 
 
 # --- Zeit ----------------------------------------------------------------------------------
@@ -201,6 +204,62 @@ def _referenz(value: str, klasse: str, dateien: Container[str]) -> None:
         raise ValueError(f"Datei zum Manifestverweis fehlt: {value!r}")
 
 
+def _pruefe_artefaktplan(item: dict, klasse: str, dateien: Container[str]) -> None:
+    plan = item["artifacts"]
+    if not isinstance(plan, list):
+        raise ValueError("Ungültiger Artefaktplan.")
+    rollen = set()
+    for artefakt in plan:
+        if not isinstance(artefakt, dict):
+            raise ValueError("Ungültiges Artefakt.")
+        rolle, pfad = artefakt.get("role"), artefakt.get("path")
+        if (rolle not in ("pdf", "url", "quelle", "deck", "script") or rolle in rollen
+                or not isinstance(pfad, str) or f"{klasse}/{pfad}" not in dateien
+                or (rolle != "script" and item.get(rolle) != pfad)
+                or not isinstance(artefakt.get("sha256"), str)
+                or not re.fullmatch("[a-f0-9]{64}", artefakt["sha256"])):
+            raise ValueError("Ungültige Artefaktdatei oder Prüfsumme.")
+        rollen.add(rolle)
+    erwartet = {rolle for rolle in ("pdf", "url", "quelle", "deck") if item.get(rolle)}
+    if item.get("deck"):
+        erwartet.discard("url")  # Der gemeinsame Betrachter hat eine eigene Prüfsumme.
+    if item.get("html_art") == "folien":
+        erwartet.add("script")
+    if rollen != erwartet:
+        raise ValueError("Unvollständiger Artefaktplan.")
+
+
+def _pruefe_material(item: dict, klasse: str, dateien: Container[str]) -> None:
+    """Blätter brauchen ein PDF. Dokumente und Folien dürfen stattdessen eine Seite mitbringen."""
+    if not item.get("name"):
+        raise ValueError("Material ohne Name.")
+    if not isinstance(item.get("hashes", {}), dict):
+        raise ValueError("Ungültige Prüfsummen.")
+    if "artifacts" in item:
+        _pruefe_artefaktplan(item, klasse, dateien)
+    if item.get("html_art") == "folien":
+        if (item.get("kind") != "presentation" or not item.get("url")
+                or f"{klasse}/{item['url']}" not in dateien):
+            raise ValueError("Lokaler HTML-Foliensatz fehlt.")
+    if item.get("deck") or item.get("html_art") == "excalideck":
+        deck = item.get("deck") or ""
+        url = urlsplit(item.get("url") or "")
+        if (item.get("kind") != "presentation" or not deck.startswith("folien/")
+                or not deck.endswith(".excalidraw") or f"{klasse}/{deck}" not in dateien
+                or url.scheme or url.netloc or url.fragment
+                or url.path != "viewer/excalideck/index.html"
+                or parse_qs(url.query, keep_blank_values=True) != {"deck": ["../../" + deck]}):
+            raise ValueError("Ungültige Deck-Zuordnung.")
+    if item.get("kind") == "qmd":
+        if not item.get("url"):
+            raise ValueError("QMD ohne URL.")
+    elif item.get("kind") == "presentation":
+        if not item.get("pdf") and not item.get("url"):
+            raise ValueError("Präsentation ohne PDF oder URL.")
+    elif not item.get("pdf"):
+        raise ValueError("Material ohne Name oder PDF.")
+
+
 def pruefe_manifest_v1(manifest, klasse: str, dateien: Container[str]) -> dict:
     """Prüft ein Klassenmanifest gegen Schema 1. `dateien`: Webroot-Pfade des Pakets.
 
@@ -234,8 +293,10 @@ def pruefe_manifest_v1(manifest, klasse: str, dateien: Container[str]) -> dict:
                 for feld in _MATERIALFELDER:
                     if item.get(feld) is not None and not isinstance(item[feld], str):
                         raise ValueError(f"Ungültiges Materialfeld: {feld}.")
-                for feld in ("pdf", "thumb", "url"):
-                    if item.get(feld):
+                for feld in ("pdf", "thumb", "url", "quelle", "deck"):
+                    # Die Deck-Adresse zeigt auf den Betrachter des Servers. Er gehört zum Paket,
+                    # aber nicht zum Release; `_pruefe_material` und die Dateiprüfung sichern ihn ab.
+                    if item.get(feld) and not (feld == "url" and key == "material" and item.get("deck")):
                         _referenz(item[feld], klasse, dateien)
                 diagnose = item.get("diagnose", [])
                 if (not isinstance(diagnose, list) or any(not isinstance(nr, dict)
@@ -252,8 +313,8 @@ def pruefe_manifest_v1(manifest, klasse: str, dateien: Container[str]) -> dict:
                                or not isinstance(e.get("titel"), str) or not 1 <= len(e["titel"]) <= 128 for e in erk)
                         or len({str(e.get("id")) for e in erk}) != len(erk)):
                     raise ValueError("Ungültige Erklärungsliste in der Übung.")
-                if key == "material" and (not item.get("name") or not item.get("pdf")):
-                    raise ValueError("Material ohne Name oder PDF.")
+                if key == "material":
+                    _pruefe_material(item, klasse, dateien)
                 if key == "uebungen" and (not isinstance(item.get("set"), str) or not 1 <= len(item["set"]) <= 128
                                           or not item.get("url") or type(item.get("pflicht", False)) is not bool):
                     raise ValueError("Übung ohne gültiges Set, URL oder Pflichtangabe.")
@@ -284,6 +345,72 @@ def pruefe_manifest_v1(manifest, klasse: str, dateien: Container[str]) -> dict:
 
 
 # --- Paketinhalte --------------------------------------------------------------------------
+
+class _Skripte(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.quellen = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.quellen.append(dict(attrs).get("src"))
+
+
+def pruefe_material_dateien_v1(manifest: dict, ordner: Path) -> None:
+    """Prüft den entpackten Klassenordner gegen Prüfsummen, Foliennavigation und Betrachter.
+
+    Vorher muss `pruefe_manifest_v1` gelaufen sein."""
+
+    @cache
+    def digest(pfad):
+        with (ordner / pfad).open("rb") as datei:
+            return hashlib.file_digest(datei, "sha256").hexdigest()
+
+    @cache
+    def navigation(pfad):
+        skripte = _Skripte()
+        with (ordner / pfad).open(encoding="utf-8") as datei:
+            for zeile in datei:
+                skripte.feed(zeile)
+        skripte.close()
+        if len(skripte.quellen) != 1 or not re.fullmatch(r"folien-[a-f0-9]{16}\.js", skripte.quellen[0] or ""):
+            raise ValueError("Ungültige Foliennavigation.")
+        skript = Path(pfad).with_name(skripte.quellen[0])
+        if not (ordner / skript).is_file() or skript.name != f"folien-{digest(skript.as_posix())[:16]}.js":
+            raise ValueError("Foliennavigation fehlt oder ist veraltet.")
+        return skript.as_posix()
+
+    @cache
+    def betrachter():
+        summen = {}
+        for pfad in sorted((ordner / "viewer/excalideck").rglob("*")):
+            if pfad.is_file():
+                name = pfad.relative_to(ordner).as_posix()
+                summen[name] = digest(name)
+        if "viewer/excalideck/index.html" not in summen or not any(name.endswith(".js") for name in summen):
+            raise ValueError("Present-App unvollständig.")
+        return hashlib.sha256(json.dumps(summen, sort_keys=True).encode()).hexdigest()
+
+    for stunde in manifest["stunden"]:
+        for item in stunde.get("material", []):
+            summen = item.get("hashes", {})
+            for artefakt in item.get("artifacts", []):
+                rolle = artefakt["role"]
+                if (digest(artefakt["path"]) != artefakt["sha256"]
+                        or summen.get(rolle, artefakt["sha256"]) != artefakt["sha256"]):
+                    raise ValueError("Artefakt weicht vom Paketplan ab.")
+                if rolle == "script" and navigation(item["url"]) != artefakt["path"]:
+                    raise ValueError("Falsche Foliennavigation.")
+            if item.get("html_art") == "folien":
+                skript = navigation(item["url"])
+                if "script" in summen and summen["script"] != digest(skript):
+                    raise ValueError("Falsche Prüfsumme der Foliennavigation.")
+            if item.get("deck"):
+                if summen.get("viewer") != betrachter():
+                    raise ValueError("Present-App weicht vom Paketplan ab.")
+                if digest(item["deck"]) != summen.get("deck"):
+                    raise ValueError("Deck weicht vom Paketplan ab.")
+
 
 def app_versionen(manifest: dict, hashes: dict[str, str], klasse: str) -> None:
     """Trägt je Online-Übung die Version ihrer App-Datei als `v` ins Manifest ein:

@@ -191,3 +191,132 @@ def test_migration_12_trennt_veroeffentlichung_und_stabile_public_id(tmp_path, m
             "SELECT id, public_id, published FROM classroom_views ORDER BY id").fetchall() == [
                 (12, "link", 1), (13, None, 0),
             ]
+
+
+def test_lerngruppen_upgrade_und_auftragsbindung(tmp_path, monkeypatch):
+    from classroom_core import gruppen
+    path = tmp_path / 'klasse.db'
+    with monkeypatch.context() as mp:
+        mp.setattr(db, 'MIGRATIONS', db.MIGRATIONS[:13])
+        with closing(db.connect(path)) as old:
+            old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                           VALUES(1,'admin','test','2026','admin')""")
+            old.execute("""INSERT INTO classroom_auftraege(id,lehrer_id,code_hash,titel,positionen,expires,created)
+                           VALUES(1,1,'hash','Test','[]','2099','2026')""")
+    with closing(db.connect(path)) as conn:
+        for table in gruppen.TABELLEN:
+            assert not conn.execute(f'SELECT * FROM {table}').fetchall()
+        conn.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'6a')")
+        conn.execute("INSERT INTO classroom_gruppenauftraege(auftrag,gruppe) VALUES(1,1)")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM classroom_gruppen")
+        conn.execute("DELETE FROM classroom_auftraege")
+        assert not conn.execute("SELECT * FROM classroom_gruppenauftraege").fetchall()
+        conn.execute("DELETE FROM classroom_gruppen")
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_upgrade_13_bestehende_auftraege_bleiben_ohne_portal(tmp_path, monkeypatch):
+    from classroom_core import gruppen
+    path = tmp_path / 'unterricht.db'
+    with monkeypatch.context() as mp:
+        mp.setattr(db, 'MIGRATIONS', db.MIGRATIONS[:14])
+        with closing(db.connect(path)) as old:
+            old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                           VALUES(1,'admin','test','2026','admin')""")
+            old.execute("""INSERT INTO classroom_auftraege(id,lehrer_id,code_hash,titel,positionen,expires,created)
+                           VALUES(1,1,'hash','Test','[]','2099','2026')""")
+            old.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'6a')")
+            old.execute("INSERT INTO classroom_gruppenauftraege(auftrag,gruppe) VALUES(1,1)")
+            old.execute("""INSERT INTO classroom_mitglieder(gruppe,kuerzel,code_hash,ticket)
+                           VALUES(1,'Fuchs','hash','ticket')""")
+    with closing(db.connect(path)) as conn:
+        for table in gruppen.UNTERRICHT:
+            assert not conn.execute(f'SELECT * FROM {table}').fetchall()
+        assert conn.execute("SELECT auftrag FROM classroom_gruppenauftraege").fetchall() == [(1,)]
+        conn.execute("INSERT INTO classroom_portal VALUES('probe',1,123)")
+        conn.execute("INSERT INTO classroom_archiv VALUES(1)")
+        assert not conn.execute("SELECT * FROM classroom_portal").fetchall()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_upgrade_14_text_bleibt_ohne_dateifreigabe(tmp_path, monkeypatch):
+    from classroom_core import gruppen
+    path = tmp_path / 'unterricht.db'
+    with monkeypatch.context() as mp:
+        mp.setattr(db, 'MIGRATIONS', db.MIGRATIONS[:15])
+        with closing(db.connect(path)) as old:
+            old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                           VALUES(1,'admin','test','2026','admin')""")
+            old.execute("""INSERT INTO classroom_auftraege(id,lehrer_id,code_hash,titel,positionen,expires,created)
+                           VALUES(1,1,'hash','Test','[]','2099','2026')""")
+            old.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'6a')")
+            old.execute("INSERT INTO classroom_gruppenauftraege(auftrag,gruppe) VALUES(1,1)")
+            old.execute("INSERT INTO classroom_mitglieder(gruppe,kuerzel) VALUES(1,'Igel')")
+            old.execute("INSERT INTO classroom_ausgaben VALUES(1,0,1,'','Frage','')")
+            old.execute("INSERT INTO classroom_abgaben VALUES(1,1,'Text','2026','Gut',2)")
+    with closing(db.connect(path)) as conn:
+        for table in gruppen.ABGABE_SYNC:
+            assert not conn.execute(f'SELECT * FROM {table}').fetchall()
+        assert conn.execute("SELECT antwort,rueckmeldung FROM classroom_abgaben").fetchone() == ('Text', 'Gut')
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO classroom_dateien VALUES(1,1,'test.txt',x'41')")
+        conn.execute("INSERT INTO classroom_dateiaufgaben VALUES(1)")
+        conn.execute("INSERT INTO classroom_dateien VALUES(1,1,'test.txt',x'41')")
+        conn.execute("DELETE FROM classroom_auftraege")
+        assert not conn.execute("SELECT * FROM classroom_dateien").fetchall()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_upgrade_15_lernstand_mitglied(tmp_path, monkeypatch):
+    path = tmp_path / 'gruppe.db'
+    with monkeypatch.context() as mp:
+        mp.setattr(db, 'MIGRATIONS', db.MIGRATIONS[:16])
+        with closing(db.connect(path)) as old:
+            old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                           VALUES(1,'admin','test','2026','admin')""")
+            old.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'6a')")
+            old.execute("INSERT INTO classroom_mitglieder(gruppe,kuerzel) VALUES(1,'Igel')")
+    with closing(db.connect(path)) as conn:
+        sql = """INSERT INTO classroom_lernstand5
+            (mitglied,datum,subtraktion,multiplikation,division,operationen,zahlen)
+            VALUES(1,'2026-09-10',1,2,3,14,?)"""
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(sql, (15,))
+        conn.execute(sql, (0,))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(sql, (1,))
+        conn.execute("DELETE FROM classroom_gruppen")
+        assert not conn.execute("SELECT * FROM classroom_lernstand5").fetchall()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_unversionierter_gruppenbestand_behaelt_lernstand(tmp_path):
+    path = tmp_path / 'alt.db'
+    with closing(db.connect(path)) as old:
+        old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                       VALUES(1,'admin','test','2026','admin')""")
+        old.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'5a')")
+        old.execute("INSERT INTO classroom_mitglieder(gruppe,kuerzel) VALUES(1,'Igel')")
+        old.execute("""INSERT INTO classroom_lernstand5
+            (mitglied,datum,subtraktion,multiplikation,division,operationen,zahlen)
+            VALUES(1,'2026-09-10',1,2,3,14,9)""")
+        old.execute("PRAGMA user_version=0")
+    with closing(db.connect(path)) as conn:
+        assert conn.execute("SELECT mitglied,zahlen FROM classroom_lernstand5").fetchall() == [(1, 9)]
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_bestand_mit_kompetenztests_erhaelt_gruppen(tmp_path, monkeypatch):
+    """Auf dem Live-Stand ist Migration 13 die Versuchstabelle; Gruppen müssen danach folgen."""
+    from classroom_core import gruppen
+    path = tmp_path / "live.db"
+    with monkeypatch.context() as mp:
+        mp.setattr(db, "MIGRATIONS", db.MIGRATIONS[:13])
+        with closing(db.connect(path)) as old:
+            old.execute("INSERT INTO kompetenztest_attempts VALUES('a','teacher:1','m','[]',1,1,2,0)")
+    with closing(db.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (len(db.MIGRATIONS),)
+        assert conn.execute("SELECT attempt_id FROM kompetenztest_attempts").fetchall() == [("a",)]
+        for table in gruppen.TABELLEN:
+            assert not conn.execute(f"SELECT * FROM {table}").fetchall()

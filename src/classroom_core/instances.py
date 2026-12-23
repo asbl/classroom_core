@@ -11,18 +11,24 @@ from tempfile import TemporaryDirectory
 
 from cryptography.fernet import InvalidToken
 
-from . import codes, rueckmeldungen
+from . import codes, gruppen, rueckmeldungen
 from .config import Settings
 from .db import DB_NAME, connect
 
 PRODUCTS = ('material', 'classroom', 'courses')
 MATERIAL = ('codes', 'events', 'user_storage', 'xapi_statements', 'foerder', 'foerder_empfaenger',
             'loesung_freigabe', 'hervorhebung')
+GRUPPENTABELLEN = (*gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC,
+                   'classroom_lernstand5', 'classroom_lernstand5_auftraege', 'classroom_lernstand5_vergabe',
+                   'classroom_lernstand5_aufbewahrung', 'classroom_lernstand5_verlauf',
+                   'classroom_lernstand5_nachtest', 'classroom_lernstand5_mit_tageswerten',
+                   'classroom_lernstand5_tageswerte')
 CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt',
              'classroom_runden', 'classroom_feedback', 'classroom_sessions',
              'player_attempts', 'player_events', 'kompetenztest_attempts',
-             'classroom_plugins', 'classroom_views', 'classroom_view_access', *rueckmeldungen.TABELLEN)
+             'classroom_plugins', 'classroom_views', 'classroom_view_access',
+             *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN)
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 
@@ -67,7 +73,7 @@ def copy_rows(database, product, snapshot, *, include_settings=True):
         # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
         columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
         old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]
-        if not old and table in ('classroom_runden', 'classroom_feedback', *rueckmeldungen.TABELLEN):
+        if not old and table in ('classroom_runden', 'classroom_feedback', *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN):
             continue
         if set(columns) != set(old):
             raise RuntimeError(f'Abweichende Spalten: {table}')

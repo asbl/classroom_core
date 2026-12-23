@@ -121,8 +121,8 @@ def feedback_page(request: Request, app) -> HTMLResponse:
     a = fb.auswertung(db, klasse, _catalog(app).manifest_v1(klasse))
     parts = ["<h1>Feedback der Kinder</h1>", _filter(app, "/lehrkraft/feedback", klasse)]
     if not a["materialien"]:
-        parts.append("<p class='muted'>Noch kein Feedback eingegangen. Auf der Einstiegsseite kann jedes Kind "
-                     "zu jedem Blatt eine Rückmeldung geben („hilfreich“ / „nicht hilfreich“, optional mit "
+        parts.append("<p class='muted'>Noch kein Feedback eingegangen. Auf der Materialseite kann jedes Kind nach einer "
+                     "Übungsrunde und zu jedem Blatt eine Rückmeldung geben („hilfreich“ / „nicht hilfreich“, optional mit "
                      "kurzem Kommentar).</p>")
     else:
         g = a["gesamt"]
@@ -133,6 +133,8 @@ def feedback_page(request: Request, app) -> HTMLResponse:
                      "<th>hilfreich</th><th>nicht hilfreich</th><th>Kommentare</th><th>Förderung</th></tr>")
         for m in a["materialien"]:
             maxw = max(m["hilfreich"], m["nicht_hilfreich"], 1)
+            gruende = " · ".join(f"{fb.GRUENDE[g]}: {n}" for g, n in m["gruende"].items())
+            gruende = f"<br><small class='muted'>{_e(gruende)}</small>" if gruende else ""
             texte = ""
             if m["texte"]:
                 texte = (f"<details class='kompakt'><summary>{len(m['texte'])}</summary>"
@@ -143,13 +145,13 @@ def feedback_page(request: Request, app) -> HTMLResponse:
                              for t in m["texte"]) + "</ul></details>")
             fb_typ = fb.fb_typ(m["stunde"], m["material"])
             foerder_link = (f"<a class='link' href='/lehrkraft/foerder?klasse={quote(klasse)}&amp;typ="
-                            f"{quote(fb_typ)}>zuweisen</a>"
-                            if m["nicht_hilfreich"] and fb.ist_fb_typ(fb_typ) else "—")
+                            f"{quote(fb_typ)}'>zuweisen</a>"
+                            if m["nicht_hilfreich"] and not m["uebung"] and fb.ist_fb_typ(fb_typ) else "—")
             parts.append(
                 f"<tr><td>{_e(m['titel'])}<br><span class='muted'>{_e(m['material'])}</span></td>"
                 f"<td>{_datum(m['datum'])} {_e(m['stundentitel'])}</td>"
                 f"<td>{_balken(m['hilfreich'], maxw, 8)} {m['hilfreich']}</td>"
-                f"<td>{_balken(m['nicht_hilfreich'], maxw, 8)} {m['nicht_hilfreich']}</td>"
+                f"<td>{_balken(m['nicht_hilfreich'], maxw, 8)} {m['nicht_hilfreich']}{gruende}</td>"
                 f"<td>{texte or '—'}</td><td>{foerder_link}</td></tr>")
         parts.append("</table></div>"
                      "<p class='hinweis'>„hilfreich“/„nicht hilfreich“: neueste Bewertung je Code (bei Klassencodes je "

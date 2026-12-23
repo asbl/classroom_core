@@ -125,7 +125,7 @@ def foerder_page(request: Request, app, fehler: str = "", status: int = 200,
 
     fb_a = fb.auswertung(db, klasse, manifest)
     fb_top = [m for m in fb_a["materialien"]
-              if m["nicht_hilfreich"] > 0 and fb.ist_fb_typ(fb.fb_typ(m["stunde"], m["material"]))][:6]
+              if m["nicht_hilfreich"] > 0 and not m["uebung"] and fb.ist_fb_typ(fb.fb_typ(m["stunde"], m["material"]))][:6]
     if fb_top:
         parts.append("<h2>Material mit „nicht hilfreich“-Feedback</h2><p class='zahlen'>" + "".join(
             f"<a class='t' href='/lehrkraft/foerder?klasse={quote(klasse)}&amp;typ={quote(fb.fb_typ(m['stunde'], m['material']))}'"

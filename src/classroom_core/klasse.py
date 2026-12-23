@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
 from .catalog.schema_v1 import einsatz_teile, mit_app_stunde, stunden_id
-from .stats import SCHULZEIT, err_codes, load_manifest, manifest_index, parse_due
+from .stats import SCHULZEIT, err_codes, load_manifest, manifest_index, parse_due, runden_fehler
 
 KLASSE_RE = re.compile(r"^klasse-\d{2}$")
 TYP_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,39}$")
@@ -105,20 +105,31 @@ def _like_escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _fehler_anzahl(art: str, d, typ: str) -> int:
+    """Vorkommen eines Fehlertyps in einem Aufgaben-Event oder einer Runde der Materialansicht.
+    Runden anderer Herkunft wiederholen nur ihre Aufgaben-Events und zählen nicht."""
+    if not isinstance(d, dict):
+        return 0
+    if art == "round":
+        return runden_fehler(d).get(typ, 0) if d.get("ansicht") else 0
+    return int(typ in err_codes(d))
+
+
 def fehler_je_set(db: sqlite3.Connection, klasse: str, typ: str) -> dict[str, int]:
     """{set_id: Anzahl Fehlversuche dieses Typs} über alle nicht gesperrten Codes der Klasse."""
     out: dict[str, int] = {}
-    for set_id, data_json in db.execute(
-            "SELECT e.set_id, e.data FROM events e JOIN codes c ON c.id = e.code_id"
-            " WHERE e.type = 'task' AND c.revoked = 0 AND c.klasse = ? AND e.data LIKE ? ESCAPE '\\'",
+    for art, set_id, data_json in db.execute(
+            "SELECT e.type, e.set_id, e.data FROM events e JOIN codes c ON c.id = e.code_id"
+            " WHERE e.type IN ('task','round') AND c.revoked = 0 AND c.klasse = ? AND e.data LIKE ? ESCAPE '\\'",
             (klasse, f'%"{_like_escape(typ)}"%')):
         try:
             d = json.loads(data_json)
         except ValueError:
             continue
-        if isinstance(d, dict) and typ in err_codes(d):
+        anzahl = _fehler_anzahl(art, d, typ)
+        if anzahl:
             key = set_id or ""
-            out[key] = out.get(key, 0) + 1
+            out[key] = out.get(key, 0) + anzahl
     return out
 
 
@@ -182,14 +193,14 @@ def foerder_entfernen(db: sqlite3.Connection, foerder_id: int) -> bool:
 
 
 def hatte_fehler(db: sqlite3.Connection, code_id: int, typ: str) -> bool:
-    for (data_json,) in db.execute(
-            "SELECT data FROM events WHERE code_id = ? AND type = 'task' AND data LIKE ? ESCAPE '\\'",
+    for art, data_json in db.execute(
+            "SELECT type, data FROM events WHERE code_id = ? AND type IN ('task','round') AND data LIKE ? ESCAPE '\\'",
             (code_id, f'%"{_like_escape(typ)}"%')):
         try:
             d = json.loads(data_json)
         except ValueError:
             continue
-        if isinstance(d, dict) and typ in err_codes(d):
+        if _fehler_anzahl(art, d, typ):
             return True
     return False
 

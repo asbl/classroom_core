@@ -33,8 +33,13 @@ CLAIM_ROLES = "https://purl.imsglobal.org/spec/lti/claim/roles"
 CLAIM_CONTEXT = "https://purl.imsglobal.org/spec/lti/claim/context"
 CLAIM_RESOURCE_LINK = "https://purl.imsglobal.org/spec/lti/claim/resource_link"
 CLAIM_CUSTOM = "https://purl.imsglobal.org/spec/lti/claim/custom"
+CLAIM_DEEP_LINK_SETTINGS = "https://purl.imsglobal.org/spec/lti/claim/deep_linking_settings"
+CLAIM_MEMBERSHIPS_URL = "https://purl.imsglobal.org/spec/lti/claim/context_memberships_url"
 
 MESSAGE_RESOURCE_LINK = "LtiResourceLinkRequest"
+MESSAGE_DEEP_LINKING = "LtiDeepLinkingRequest"
+MESSAGE_DEEP_LINKING_RESPONSE = "LtiDeepLinkingResponse"
+ERLAUBTE_MESSAGE_TYPES = (MESSAGE_RESOURCE_LINK, MESSAGE_DEEP_LINKING)
 LTI_VERSION = "1.3.0"
 
 LEARNER = "learner"
@@ -58,12 +63,14 @@ class SealedState:
     target: str
     hint: str | None
     expires_at: float
+    deployment: str | None = None   # nur Deep-Linking-Ticket: deployment_id für die signierte Antwort
 
 
 def seal(*, key: bytes, nonce: str, issuer: str, target: str, hint: str | None = None,
-         now: float | None = None, ttl_seconds: int = 300) -> str:
+         now: float | None = None, ttl_seconds: int = 300, deployment: str | None = None) -> str:
     expires_at = (now if now is not None else time.time()) + ttl_seconds
-    payload = json.dumps({"n": nonce, "i": issuer, "t": target, "h": hint, "e": expires_at}).encode()
+    payload = json.dumps({"n": nonce, "i": issuer, "t": target, "h": hint, "e": expires_at,
+                          "d": deployment}).encode()
     iv = os.urandom(IV_BYTES)
     return _encode(iv + AESGCM(key).encrypt(iv, payload, None))
 
@@ -73,7 +80,8 @@ def open_sealed(key: bytes, token: str, now: float | None = None) -> SealedState
         raw = _decode(token)
         data = json.loads(AESGCM(key).decrypt(raw[:IV_BYTES], raw[IV_BYTES:], None))
         state = SealedState(nonce=str(data["n"]), issuer=str(data["i"]), target=str(data["t"]),
-                            hint=(str(data["h"]) if data.get("h") else None), expires_at=float(data["e"]))
+                            hint=(str(data["h"]) if data.get("h") else None), expires_at=float(data["e"]),
+                            deployment=(str(data["d"]) if data.get("d") else None))
     except (InvalidTag, KeyError, TypeError, ValueError):
         return None
     if state.expires_at < (now if now is not None else time.time()):
@@ -154,6 +162,9 @@ class Launch:
     resource_link_id: str | None
     custom: dict = field(default_factory=dict)
     pseudonym: str | None = None
+    message_type: str = MESSAGE_RESOURCE_LINK
+    deep_link_return_url: str | None = None   # nur bei LtiDeepLinkingRequest
+    memberships_url: str | None = None         # NRPS-Endpunkt des Kurses (nur URL)
 
 
 class StaticKeys:
@@ -225,13 +236,26 @@ async def verify_launch(*, id_token: str, state: SealedState, settings, keys, no
     deployment_id = str(claims.get(CLAIM_DEPLOYMENT_ID) or "")
     if deployment_id not in platform.deployment_ids:
         raise LaunchError(401, "bad_deployment")
-    if claims.get(CLAIM_MESSAGE_TYPE) != MESSAGE_RESOURCE_LINK:
+    message_type = str(claims.get(CLAIM_MESSAGE_TYPE) or "")
+    if message_type not in ERLAUBTE_MESSAGE_TYPES:
         raise LaunchError(400, "bad_message_type")
     if claims.get(CLAIM_VERSION) != LTI_VERSION:
         raise LaunchError(400, "bad_version")
     target = str(claims.get(CLAIM_TARGET_LINK_URI) or "")
     if not target or target != state.target:
         raise LaunchError(400, "bad_target")
+    deep_link_return_url = None
+    if message_type == MESSAGE_DEEP_LINKING:
+        settings_claim = claims.get(CLAIM_DEEP_LINK_SETTINGS) or {}
+        url = str(settings_claim.get("deep_link_return_url") or "")
+        if not url.startswith("https://"):
+            raise LaunchError(400, "bad_deep_link_return_url")
+        deep_link_return_url = url
+    memberships_url = claims.get(CLAIM_MEMBERSHIPS_URL)
+    if memberships_url is not None:
+        memberships_url = str(memberships_url)
+        if not memberships_url.startswith("https://"):
+            memberships_url = None
     roles = [str(r) for r in (claims.get(CLAIM_ROLES) or [])]
     subject = claims.get("sub")
     if subject is None:
@@ -254,4 +278,7 @@ async def verify_launch(*, id_token: str, state: SealedState, settings, keys, no
                   context_id=(str(context["id"]) if context.get("id") else None),
                   resource_link_id=(str(resource_link["id"]) if resource_link.get("id") else None),
                   custom={str(k): str(v) for k, v in (claims.get(CLAIM_CUSTOM) or {}).items()},
-                  pseudonym=binding)
+                  pseudonym=binding,
+                  message_type=message_type,
+                  deep_link_return_url=deep_link_return_url,
+                  memberships_url=memberships_url)

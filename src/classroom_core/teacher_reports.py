@@ -8,9 +8,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import diagnose as sd
 from . import feedback as fb
-from .stats import load_manifest, lokalzeit
+from .stats import lokalzeit
 from .teacher_auth import _require
-from .teacher_layout import (_balken, _datum, _e, _filter, _klasse_wahl, _klassen, _leer, _page, _webroot)
+from .teacher_layout import (_balken, _datum, _e, _filter, _klasse_wahl, _klassen, _leer, _page, _catalog)
 
 
 # ---------------------------------------------------------------- Selbstdiagnose
@@ -25,7 +25,7 @@ def _quote_text(g: dict) -> str:
 
 
 def _bogen_wahl(app, request: Request, klasse: str):
-    manifest = load_manifest(_webroot(app), klasse)
+    manifest = _catalog(app).manifest_v1(klasse)
     return manifest, sd.finde_bogen(manifest, request.query_params.get("bogen") or "")
 
 
@@ -35,13 +35,13 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
         return denied
     db: sqlite3.Connection = app.state.db
     klasse = _klasse_wahl(app, request)
-    if not klasse:
-        return _leer("Selbstdiagnose", "/lehrkraft/diagnose")
+    if klasse not in _klassen(app):
+        return _leer(app, "Selbstdiagnose", "/lehrkraft/diagnose", klasse)
     manifest, bogen = _bogen_wahl(app, request, klasse)
     parts = ["<h1>Selbstdiagnose</h1>", _filter(app, "/lehrkraft/diagnose", klasse)]
     if not bogen:
         parts.append("<p class='muted'>In dieser Klasse ist noch kein Selbstdiagnosebogen veröffentlicht.</p>")
-        return HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose"))
+        return HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose", klasse))
     alle = sd.boegen(manifest)
     if len(alle) > 1:
         parts.append("<div class='filter'>" + "".join(
@@ -60,7 +60,7 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
     maxw = max([z["ueben"] for z in a["zeilen"]] + [1])
     parts.append("<div class='tablewrap'><table><tr><th>Nr.</th><th>Ich kann …</th><th>Übe ich noch</th>"
                  "<th>Kann ich</th><th>offen</th><th>Übungen: „Kann ich“</th><th>Übungen: „Übe ich“</th>"
-                 "<th>seit der 1. Einschätzung</th><th>auffällig</th><th></th></tr>")
+                 "<th>Test bestanden</th><th>seit der 1. Einschätzung</th><th>auffällig</th><th></th></tr>")
     for z in a["zeilen"]:
         auff = []
         if z["ueberschaetzt"]:
@@ -72,11 +72,14 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
             f"<tr><td>{_e(z['nr'])}</td><td>{_e(z['text'])}</td>"
             f"<td>{_balken(z['ueben'], maxw, 8)} {z['ueben']}</td><td>{z['ok']}</td><td>{z['offen']}</td>"
             f"<td>{_quote_text(z['gruppe']['ok'])}</td><td>{_quote_text(z['gruppe']['ueben'])}</td>"
+            f"<td>{str(z['bestanden']) + ' von ' + str(z['geprueft']) if z['geprueft'] else '—'}</td>"
             f"<td>{_wechsel(z)}</td><td>{'<br>'.join(auff) or '—'}</td>"
             f"<td><a href='/lehrkraft/foerder?klasse={quote(klasse)}&amp;typ={quote(z['typ'])}'>Förderung</a></td></tr>")
     parts.append("</table></div>"
                  "<p class='hinweis'>„Übungen“: ohne Hilfe richtig gelöste Aufgaben zu Übungen dieser Nummer "
                  "(Titel „Nr. …“ in derselben Stunde), getrennt nach Einschätzung – nur Schülercodes. "
+                 "Liegt ein Kompetenztest zur Nummer vor, zählen stattdessen die Punkte des neuesten Versuchs. "
+                 "Bestanden: höchstens ein Fehler oder mindestens 80 % der Punkte. "
                  f"Überschätzt: „Kann ich“, aber weniger als die Hälfte ohne Hilfe richtig (ab {sd.MIN_AUFGABEN} Aufgaben).</p>")
     if a["codes"]:
         parts.append("<details class='kompakt'><summary>Je Schülercode</summary><div class='tablewrap'><table>"
@@ -85,7 +88,7 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
                          f"<td>{c['eingetragen']} von {len(bogen['items'])}</td>"
                          f"<td>{_e(', '.join(c['ueben']) or '—')}</td><td>{_e(', '.join(c['ueberschaetzt']) or '—')}</td></tr>"
                          for c in a["codes"]) + "</table></div></details>")
-    resp = HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose"))
+    resp = HTMLResponse(_page("Selbstdiagnose", "".join(parts), "/lehrkraft/diagnose", klasse))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -113,13 +116,13 @@ def feedback_page(request: Request, app) -> HTMLResponse:
         return denied
     db: sqlite3.Connection = app.state.db
     klasse = _klasse_wahl(app, request)
-    if not klasse:
-        return _leer("Feedback", "/lehrkraft/feedback")
-    a = fb.auswertung(db, klasse, load_manifest(_webroot(app), klasse))
+    if klasse not in _klassen(app):
+        return _leer(app, "Feedback", "/lehrkraft/feedback", klasse)
+    a = fb.auswertung(db, klasse, _catalog(app).manifest_v1(klasse))
     parts = ["<h1>Feedback der Kinder</h1>", _filter(app, "/lehrkraft/feedback", klasse)]
     if not a["materialien"]:
-        parts.append("<p class='muted'>Noch kein Feedback eingegangen. Auf der Einstiegsseite kann jedes Kind "
-                     "zu jedem Blatt eine Rückmeldung geben („hilfreich“ / „nicht hilfreich“, optional mit "
+        parts.append("<p class='muted'>Noch kein Feedback eingegangen. Auf der Materialseite kann jedes Kind nach einer "
+                     "Übungsrunde und zu jedem Blatt eine Rückmeldung geben („hilfreich“ / „nicht hilfreich“, optional mit "
                      "kurzem Kommentar).</p>")
     else:
         g = a["gesamt"]
@@ -130,6 +133,8 @@ def feedback_page(request: Request, app) -> HTMLResponse:
                      "<th>hilfreich</th><th>nicht hilfreich</th><th>Kommentare</th><th>Förderung</th></tr>")
         for m in a["materialien"]:
             maxw = max(m["hilfreich"], m["nicht_hilfreich"], 1)
+            gruende = " · ".join(f"{fb.GRUENDE[g]}: {n}" for g, n in m["gruende"].items())
+            gruende = f"<br><small class='muted'>{_e(gruende)}</small>" if gruende else ""
             texte = ""
             if m["texte"]:
                 texte = (f"<details class='kompakt'><summary>{len(m['texte'])}</summary>"
@@ -140,20 +145,20 @@ def feedback_page(request: Request, app) -> HTMLResponse:
                              for t in m["texte"]) + "</ul></details>")
             fb_typ = fb.fb_typ(m["stunde"], m["material"])
             foerder_link = (f"<a class='link' href='/lehrkraft/foerder?klasse={quote(klasse)}&amp;typ="
-                            f"{quote(fb_typ)}>zuweisen</a>"
-                            if m["nicht_hilfreich"] and fb.ist_fb_typ(fb_typ) else "—")
+                            f"{quote(fb_typ)}'>zuweisen</a>"
+                            if m["nicht_hilfreich"] and not m["uebung"] and fb.ist_fb_typ(fb_typ) else "—")
             parts.append(
                 f"<tr><td>{_e(m['titel'])}<br><span class='muted'>{_e(m['material'])}</span></td>"
                 f"<td>{_datum(m['datum'])} {_e(m['stundentitel'])}</td>"
                 f"<td>{_balken(m['hilfreich'], maxw, 8)} {m['hilfreich']}</td>"
-                f"<td>{_balken(m['nicht_hilfreich'], maxw, 8)} {m['nicht_hilfreich']}</td>"
+                f"<td>{_balken(m['nicht_hilfreich'], maxw, 8)} {m['nicht_hilfreich']}{gruende}</td>"
                 f"<td>{texte or '—'}</td><td>{foerder_link}</td></tr>")
         parts.append("</table></div>"
                      "<p class='hinweis'>„hilfreich“/„nicht hilfreich“: neueste Bewertung je Code (bei Klassencodes je "
                      "Gerät) zählt. Kommentare sind Freitext der Kinder (serverseitig auf 280 Zeichen begrenzt), "
                      "pseudonym über das Code-Label. „zuweisen“ legt eine Förderung an, die nur Einzelcodes mit "
                      "„nicht hilfreich“-Feedback zu diesem Material sehen.</p>")
-    resp = HTMLResponse(_page("Feedback", "".join(parts), "/lehrkraft/feedback"))
+    resp = HTMLResponse(_page("Feedback", "".join(parts), "/lehrkraft/feedback", klasse))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -166,4 +171,4 @@ def api_feedback(request: Request, app) -> JSONResponse:
     klasse = request.query_params.get("klasse") or ""
     if klasse not in _klassen(app):
         return JSONResponse({"detail": "Unbekannte Klasse."}, status_code=400)
-    return JSONResponse(fb.auswertung(app.state.db, klasse, load_manifest(_webroot(app), klasse)))
+    return JSONResponse(fb.auswertung(app.state.db, klasse, _catalog(app).manifest_v1(klasse)))

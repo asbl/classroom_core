@@ -8,6 +8,93 @@ from statistics import median, quantiles
 from .stats import SCHULZEIT
 
 
+def material_export(db, webroot, klasse=None):
+    from . import feedback
+    from .catalog.schema_v1 import stunden_id
+    from .stats import err_codes, load_manifest, lokalzeit, manifest_index, num
+
+    gruppen = {}
+    stimmen = []
+    for (name,) in db.execute('SELECT DISTINCT klasse FROM codes WHERE revoked=0'):
+        if klasse and name != klasse:
+            continue
+        manifest = load_manifest(webroot, name)
+        index = manifest_index(manifest)
+        je_blatt = {}
+        for material in feedback.auswertung(db, name, manifest)['materialien']:
+            if material['pdf']:
+                stimmen.append({'klasse': name, 'stunde': material['stunde'], 'material': material['material'],
+                                **bewertung(material['hilfreich'], material['nicht_hilfreich'])})
+                je_blatt[material['stunde'], material['material']] = stimmen[-1]
+            elif material['uebung']:
+                stimmen.append({'klasse': name, 'stunde': material['stunde'], 'set_id': material['material'],
+                                **bewertung(material['hilfreich'], material['nicht_hilfreich'])})
+        zuordnung = {}
+        for stunde_meta in (manifest or {}).get('stunden', []):
+            kennung = stunden_id(stunde_meta)
+            blaetter = defaultdict(list)
+            for blatt in stunde_meta.get('material') or []:
+                if blatt.get('titel') and blatt.get('kind') not in ('loesung', 'presentation'):
+                    blaetter[blatt['titel']].append(blatt.get('name'))
+            for uebung in stunde_meta.get('uebungen') or []:
+                treffer = blaetter.get(uebung.get('gruppe'), [])
+                if len(treffer) == 1 and (kennung, treffer[0]) in je_blatt:
+                    zuordnung[kennung, uebung['set']] = je_blatt[kennung, treffer[0]]
+        for stunde, nummer, version, zeit, daten in db.execute(
+                'SELECT stunde,set_id,version,ts,data FROM events JOIN codes ON codes.id=events.code_id '
+                "WHERE codes.revoked=0 AND codes.klasse=? AND events.type='task'", (name,)):
+            meta = index.get((stunde or '', nummer), {})
+            sid = meta.get('stunde', stunde or '')
+            key = name, sid, nummer, version or ''
+            try:
+                werte = json.loads(daten)
+            except ValueError:
+                continue
+            if not isinstance(werte, dict) or not nummer:
+                continue
+            if key not in gruppen:
+                gruppe = gruppe_fuer({'klasse': name, 'stunde': sid, 'set': nummer, 'v': version})
+                gruppe.update(titel=meta.get('titel', nummer), zeitbasis='Aufgabe', wiederholungen=0,
+                              event_art='task', aufgaben_art='task_events')
+                for feld in ('codes', 'erledigt', 'runden'):
+                    del gruppe[feld]
+                if (sid, nummer) in zuordnung:
+                    gruppe['feedback'] = zuordnung[sid, nummer]
+                gruppen[key] = gruppe
+            gruppe = gruppen[key]
+            tag = lokalzeit(zeit, '%Y-%m-%d')
+            gruppe['n'] += 1
+            gruppe['wiederholungen'] += int(werte.get('rep') == 1)
+            feld = 'okHint' if num(werte.get('hint')) else 'ok0'
+            feld = feld if werte.get('ok') == 1 else 'wrong'
+            gruppe[feld] += 1
+            tageswerte(gruppe, tag, feld == 'ok0', feld == 'okHint', feld == 'wrong')
+            gruppe['fehler'].update(err_codes(werte))
+            dauer = num(werte.get('ms'))
+            if dauer:
+                gruppe['ms'] += dauer
+                gruppe['zeit_n'] += 1
+                gruppe['zeiten'].append(dauer)
+    return {'versionen': [kennzahlen(gruppe) for gruppe in gruppen.values()], 'feedback': stimmen}
+
+
+def material_statistik(db, reader, klasse=None):
+    """Codebasierte Materialstatistik mit getrennten Task- und Rundengruppen."""
+    from .stats import fehler_hotspots, nutzungs_stats, round_overview, set_overview
+
+    sql = 'SELECT DISTINCT klasse FROM codes WHERE revoked=0'
+    params: list = []
+    if klasse:
+        sql += ' AND klasse=?'
+        params.append(klasse)
+    klassen = sorted(row[0] for row in db.execute(sql, params))
+    pro_set = set_overview(db, reader, klasse)
+    pro_set.extend(round_overview(db, reader, klasse))
+    return {'klassen': klassen, 'nutzung': nutzungs_stats(db, klasse),
+            'pro_set': pro_set, 'hotspots': fehler_hotspots(db, klasse),
+            **material_export(db, reader, klasse)}
+
+
 def bewertung(positiv, negativ):
     gesamt = positiv + negativ
     return {'hilfreich': positiv, 'nicht_hilfreich': negativ, 'gesamt': gesamt,
@@ -64,8 +151,8 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         tageswerte(gruppe, tag, werte['selbst'], werte['geloest'] - werte['selbst'], werte['falsch'])
         if anzahl:
             verlauf[pid, pos].append(werte['selbst'] / anzahl)
-    for pos, status, wert, kommentar in db.execute(
-            'SELECT pos,status,wert,kommentar FROM classroom_fortschritt f JOIN classroom_pseudonyme p '
+    for pos, status, wert, kommentar, grund in db.execute(
+            'SELECT pos,status,wert,kommentar,grund FROM classroom_fortschritt f JOIN classroom_pseudonyme p '
             'ON p.id=f.pseudonym_id LEFT JOIN classroom_feedback USING(pseudonym_id,pos) '
             'WHERE p.auftrag_id=?', (auftrag_id,)):
         gruppe = gruppen[pos]
@@ -73,6 +160,8 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         gruppe['codes'] += int(status != 'offen')
         if wert:
             stimmen[pos][wert] += 1
+        if lokal and grund:
+            gruppe.setdefault('gruende', Counter())[grund] += 1
         if lokal and kommentar:
             gruppe.setdefault('kommentare', []).append(kommentar)
     for pos, gruppe in enumerate(gruppen):
@@ -80,6 +169,11 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         gruppe['titel'] = positionen[pos]['titel'] if lokal else gruppe['set_id']
         gruppe['feedback'] = bewertung(stimmen[pos]['hilfreich'], stimmen[pos]['nicht-hilfreich'])
         gruppe['zeitbasis'] = 'Rundenmittel je Aufgabe'
+        if lokal:
+            gruppe.setdefault('gruende', Counter())
+            gruppe['fehler_alle'] = Counter(gruppe['fehler'])
+        gruppe['event_art'] = 'round'
+        gruppe['aufgaben_art'] = 'aus_runden'
         paare = [reihe for (_, index), reihe in verlauf.items() if index == pos and len(reihe) > 1]
         gruppe['vergleich_n'] = len(paare)
         gruppe['entwicklung_pp'] = (round(100 * sum(reihe[-1] - reihe[0] for reihe in paare) / len(paare), 1)
@@ -104,14 +198,25 @@ def classroom_export(db):
     daten = [(heute - timedelta(days=offset)).isoformat() for offset in reversed(range(14))]
     aktive = db.execute('SELECT count(DISTINCT pseudonym_id) FROM classroom_runden WHERE erstellt>=?',
                         ((datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec='seconds'),)).fetchone()[0]
+    runden_tage = Counter()
+    for (zeit,) in db.execute('SELECT erstellt FROM classroom_runden'):
+        try:
+            tag = datetime.fromisoformat(zeit).astimezone(SCHULZEIT).date().isoformat()
+        except ValueError:
+            continue
+        runden_tage[tag] += 1
     return {'klassen': sorted({gruppe['klasse'] for gruppe in gruppen}), 'pro_set': gruppen,
             'feedback': [{key: gruppe[key] for key in ('klasse', 'stunde', 'set_id', 'einsatz', 'version')}
                          | gruppe['feedback'] for gruppe in gruppen if gruppe['feedback']['gesamt']],
             'hotspots': fehler.most_common(8),
             'nutzung': {'codes': db.execute('SELECT count(*) FROM classroom_pseudonyme').fetchone()[0],
-                        'aktive_7d': aktive, 'logins': None, 'aufgaben': sum(tage.values()),
+                        'aktive_7d': aktive, 'logins': None, 'sessions': None,
+                        'runden': sum(runden_tage.values()), 'aufgaben': sum(tage.values()),
                         'ok0': sum(gruppe['ok0'] for gruppe in gruppen),
-                        'pro_tag': [{'datum': tag, 'aufgaben': tage[tag], 'logins': None} for tag in daten]}}
+                        'code_art': 'pseudonyme', 'aktivitaet': 'runden',
+                        'aufgaben_art': 'aus_runden',
+                        'pro_tag': [{'datum': tag, 'aufgaben': tage[tag], 'logins': None,
+                                     'runden': runden_tage[tag]} for tag in daten]}}
 
 
 def matrix_html(titel, zeilen):
@@ -158,6 +263,8 @@ def auftragsmatrix_html(db, auftrag_id, positionen):
 
 
 def analyse_html(gruppen):
+    from .feedback import GRUENDE
+
     def quote(wert):
         return '—' if wert is None else f'{wert:.0%}'
 
@@ -182,7 +289,8 @@ def analyse_html(gruppen):
                   f'{zeit / 1000:.1f} s' if zeit else '—', f'{trend:+.1f} PP' if trend is not None else '—',
                   stimmen, ', '.join(f"{typ} ({zahl}; {100 * zahl / gruppe['n']:.1f} je 100)"
                                      for typ, zahl in gruppe['fehler'][:3] if gruppe['n']),
-                  ' · '.join(hinweise + gruppe.get('kommentare', []))]
+                  ' · '.join(hinweise + [f'{GRUENDE[g]}: {n}' for g, n in gruppe.get('gruende', {}).items() if g in GRUENDE]
+                             + gruppe.get('kommentare', []))]
         zeilen.append('<tr>' + ''.join(f'<td>{html.escape(str(wert))}</td>' for wert in felder) + '</tr>')
     return ('<h2>Übungsanalyse</h2><p>Quoten und Median ab drei Beobachtungen. Entwicklung: '
             'erste bis letzte Runde ohne Hilfe, ab drei vergleichbaren Teilnahmen, in Prozentpunkten. '

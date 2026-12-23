@@ -1,6 +1,7 @@
 """Offline-Provisionierung. Bestehende Datenbanken werden nie überschrieben."""
 
 import argparse
+import base64
 import hashlib
 import hmac
 import sqlite3
@@ -8,16 +9,26 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import codes
+from cryptography.fernet import InvalidToken
+
+from . import codes, gruppen, rueckmeldungen
 from .config import Settings
 from .db import DB_NAME, connect
 
 PRODUCTS = ('material', 'classroom', 'courses')
-MATERIAL = ('codes', 'events', 'user_storage', 'xapi_statements', 'foerder',
+MATERIAL = ('codes', 'events', 'user_storage', 'xapi_statements', 'foerder', 'foerder_empfaenger',
             'loesung_freigabe', 'hervorhebung')
+GRUPPENTABELLEN = (*gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC,
+                   'classroom_lernstand5', 'classroom_lernstand5_auftraege', 'classroom_lernstand5_vergabe',
+                   'classroom_lernstand5_aufbewahrung', 'classroom_lernstand5_verlauf',
+                   'classroom_lernstand5_nachtest', 'classroom_lernstand5_mit_tageswerten',
+                   'classroom_lernstand5_tageswerte')
 CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt',
-             'classroom_runden', 'classroom_feedback')
+             'classroom_runden', 'classroom_feedback', 'classroom_sessions',
+             'player_attempts', 'player_events', 'kompetenztest_attempts',
+             'classroom_plugins', 'classroom_views', 'classroom_view_access',
+             *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN)
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 
@@ -42,7 +53,8 @@ def check_instance(settings: Settings) -> None:
         rows = database.execute('SELECT product, material_key FROM instance_info').fetchall()
         if len(rows) != 1 or rows[0][0] != settings.product:
             raise RuntimeError('Falsche Produktdatenbank')
-        if settings.product == 'material' and not hmac.compare_digest(rows[0][1], key_check(settings)):
+        if (settings.product == 'material' or rows[0][1] is not None) and not hmac.compare_digest(
+                rows[0][1] or '', key_check(settings)):
             raise RuntimeError('Material-Schlüssel stimmen nicht mit der Migration überein')
 
 
@@ -52,14 +64,16 @@ def verify(database):
         raise RuntimeError('Datenbankprüfung fehlgeschlagen')
 
 
-def copy_rows(database, product, snapshot):
+def copy_rows(database, product, snapshot, *, include_settings=True):
     database.execute('ATTACH DATABASE ? AS alt', (str(snapshot),))
     tables = MATERIAL if product == 'material' else CLASSROOM
-    for table in (*tables, 'teacher_settings'):
+    if include_settings:
+        tables = (*tables, 'teacher_settings')
+    for table in tables:
         # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
         columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
         old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]
-        if not old and table in ('classroom_runden', 'classroom_feedback'):
+        if not old and table in ('classroom_runden', 'classroom_feedback', *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN):
             continue
         if set(columns) != set(old):
             raise RuntimeError(f'Abweichende Spalten: {table}')
@@ -92,7 +106,26 @@ def prepare(snapshot, settings):
                 raise RuntimeError('Material-Code lässt sich nicht verifizieren')
 
 
-def provision(settings: Settings, destination: Path, *, split: bool) -> None:
+def _plugin_tokens(database, source_key: bytes, target_key: bytes) -> None:
+    """Vor der Veröffentlichung alle Tokens prüfen und bei Schlüsselwechsel umschlüsseln."""
+    for row_id, encrypted in database.execute(
+            'SELECT id, token_enc FROM classroom_plugins').fetchall():
+        try:
+            token = codes.open_code(encrypted, source_key)
+        except InvalidToken:
+            raise RuntimeError('Plugin-Zugangsdaten mit Quellschlüssel nicht lesbar') from None
+        if source_key != target_key:
+            encrypted = codes.seal_code(token, target_key)
+            database.execute('UPDATE classroom_plugins SET token_enc=? WHERE id=?',
+                             (encrypted, row_id))
+        if not token or codes.open_code(encrypted, target_key) != token:
+            raise RuntimeError('Plugin-Zugangsdaten nicht verifizierbar')
+
+
+def provision(settings: Settings, destination: Path, *, split: bool,
+              classroom_key: bytes | None = None) -> None:
+    if classroom_key is not None and (not split or not classroom_key):
+        raise ValueError('Ein nicht leerer Classroom-Zielschlüssel ist nur bei split zulässig')
     if split != (settings.product == 'legacy'):
         raise ValueError('split nur im Altbetrieb, init nur für explizite Produkte')
     if destination.resolve().is_relative_to(settings.data_dir.resolve()):
@@ -114,6 +147,8 @@ def provision(settings: Settings, destination: Path, *, split: bool) -> None:
                                  (product, key_check(settings) if product == 'material' else None))
                 if split and product != 'courses':
                     copy_rows(database, product, snapshot)
+                    if product == 'classroom':
+                        _plugin_tokens(database, settings.seal_key, classroom_key or settings.seal_key)
                 verify(database)
         for product in PRODUCTS if split else (settings.product,):
             (staging / product).rename(destination / product)
@@ -123,5 +158,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['split', 'init'])
     parser.add_argument('destination', type=Path)
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('--classroom-pepper-file', type=Path)
+    target.add_argument('--classroom-state-key-file', type=Path)
     arguments = parser.parse_args()
-    provision(Settings.from_env(), arguments.destination, split=arguments.action == 'split')
+    key = None
+    if arguments.classroom_state_key_file:
+        key = base64.b64decode(arguments.classroom_state_key_file.read_bytes().strip(), validate=True)
+    elif arguments.classroom_pepper_file:
+        key = arguments.classroom_pepper_file.read_bytes().strip()
+    provision(Settings.from_env(), arguments.destination, split=arguments.action == 'split',
+              classroom_key=key)

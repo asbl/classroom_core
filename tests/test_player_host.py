@@ -163,6 +163,20 @@ def test_attempt_href_muss_zur_position_passen(host):
     assert launch["material"]["ref"]["version"] == "7"
 
 
+def test_legacy_route_bleibt_fuer_andere_player_kompatibel(host):
+    client, settings, database, auftrag, auth, pid = host
+    launch = _attempt(client, auth, pos=1, href="/klasse-05/kurse/oop-2026/")
+    result = dict(type="ggs-lernapp-result", version=1, app="a1", mode="blitz", level=1,
+                  correct=1, total=1, withHelp=0, errors={}, durationMs=1)
+
+    response = client.post("/api/player/legacy", headers=auth, json={
+        "attempt_id": launch["attempt_id"], "messages": [result],
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"accepted": 2, "duplicate": 0, "rejected": 0}
+
+
 def test_nachrichtengroesse_begrenzt(host):
     client, settings, database, auftrag, auth, pid = host
     launch = _attempt(client, auth)
@@ -193,3 +207,29 @@ def test_cleanup_verwirft_nur_versuche_ohne_events(host):
     assert "try-alt-leer" not in verbleibend
     assert "try-alt-mit" in verbleibend          # Lernstatistik bleibt erhalten
     assert launch["attempt_id"] in verbleibend   # frische Versuche bleiben
+
+
+def test_attempt_bindet_query_und_embed(host):
+    client, settings, database, _, _, _ = host
+    auftrag, _ = create_auftrag(
+        database, settings, lehrer_id=1, titel="Query", modus="code",
+        positionen=[{"klasse": "klasse-05", "stunde": "s1", "set": "s1",
+                     "url": "apps/a1_test.html?kompetenzen=1&modus=blitz",
+                     "titel": "Test-App", "v": "7"}], expires="2099-12-31")
+    upsert_pseudonym(database, auftrag["id"], "Queryfuchs", "code")
+    token = make_token(settings, auftrag["id"], "Queryfuchs", token_ablauf(settings, auftrag["expires"]))
+    auth = {"Authorization": "Bearer " + token}
+
+    def status(href):
+        return client.post("/api/player/attempts", headers=auth, json={"pos": 0, "href": href}).status_code
+
+    assert status("/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz") == 200
+    assert status("/klasse-05/apps/a1_test.html?modus=blitz&embed=1&kompetenzen=1") == 200
+    for href in (
+            "/klasse-05/apps/a1_test.html?kompetenzen=2&modus=blitz",
+            "/klasse-05/apps/a1_test.html?modus=blitz",
+            "/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz&embed=0",
+            "/klasse-05/apps/a1_test.html?kompetenzen=1&kompetenzen=1&modus=blitz",
+            "/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz#cr=ticket",
+            "https://classroom.example.org/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz"):
+        assert status(href) == 400, href

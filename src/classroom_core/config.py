@@ -9,12 +9,46 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 DEFAULT_BASE_URL = "http://localhost:8000"
 SALT_PREFIX = "LTI_SALT_"
+PEER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def parse_peer_apis(raw: str) -> dict[str, str]:
+    """OM_PEER_APIS: kommagetrennte Paare `name=base_url` — API-Adressen der anderen Dienste
+    (Instanzen/Clones, siehe docs/instanzen.md und docs/statistik-instanzen-plan.md).
+    Token je Peer kommt aus PEER_API_TOKEN_<NAME>. Nur https (localhost/127.0.0.1 erlaubt)."""
+    out: dict[str, str] = {}
+    for teil in (raw or "").split(","):
+        teil = teil.strip()
+        if not teil:
+            continue
+        name, _, url = teil.partition("=")
+        name = name.strip().lower()
+        url = url.strip().rstrip("/")
+        if not PEER_NAME_RE.fullmatch(name) or not url:
+            raise RuntimeError(f"Ungültiger OM_PEER_APIS-Eintrag: {teil!r}")
+        try:
+            ziel = urlsplit(url)
+            ziel.port
+        except ValueError:
+            raise RuntimeError(f"Peer-URL ist ungültig: {url!r}") from None
+        if (ziel.scheme not in ("http", "https") or not ziel.hostname
+                or ziel.username or ziel.password or ziel.query or ziel.fragment
+                or (ziel.scheme == "http" and ziel.hostname not in LOOPBACK_HOSTS)):
+            raise RuntimeError(
+                f"Peer-URL benötigt https oder http auf exaktem Loopback, ohne Zugangsdaten/Query/Fragment: {url!r}")
+        if name in out:
+            raise RuntimeError(f"Doppelter Peer-Name in OM_PEER_APIS: {name!r}")
+        out[name] = url
+    return out
 
 
 @dataclass(frozen=True)
@@ -26,10 +60,17 @@ class Platform:
     auth_login_url: str
     jwks_url: str
     deployment_ids: frozenset
+    token_url: str | None = None          # OAuth2-Token-Endpunkt (für NRPS-Teilnehmerliste)
+    client_secret: str | None = None      # Tool-Secret für client_credentials (nie in Logs/DB)
+    nrps_scope: str | None = None         # Default: contextmembership.readonly
+
+
+NRPS_DEFAULT_SCOPE = "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly"
 
 
 def parse_platforms(raw: str) -> dict:
-    """JSON je iss: {client_id, auth_login_url, jwks_url, deployment_ids: [...]}."""
+    """JSON je iss: {client_id, auth_login_url, jwks_url, deployment_ids: [...],
+    token_url?, client_secret?, nrps_scope?}."""
     data = json.loads(raw)
     out = {}
     for issuer, entry in data.items():
@@ -39,6 +80,9 @@ def parse_platforms(raw: str) -> dict:
             auth_login_url=entry["auth_login_url"],
             jwks_url=entry["jwks_url"],
             deployment_ids=frozenset(str(d) for d in (entry.get("deployment_ids") or [])),
+            token_url=(str(entry["token_url"]) if entry.get("token_url") else None),
+            client_secret=(str(entry["client_secret"]) if entry.get("client_secret") else None),
+            nrps_scope=(str(entry["nrps_scope"]) if entry.get("nrps_scope") else None),
         )
     return out
 
@@ -85,12 +129,27 @@ class Settings:
     # Weitere eigene Domains derselben Instanz (z. B. classroom.example.org), kommagetrennt in
     # OM_EXTRA_BASE_URLS — LTI-target_link_uri und Redirects duerfen auf jede davon zeigen.
     extra_base_urls: tuple = ()
+    # API-Basisadressen der Peer-Dienste (andere Instanzen/Clones), OM_PEER_APIS="name=url,…".
+    peer_apis: dict = field(default_factory=dict)
     product: str = 'legacy'
+    # Optionale Live-Spiele-Anbindung; leer bedeutet: Broker deaktiviert.
+    spiele_fern_url: str = ""
+    spiele_fern_code: str = ""
+    spiele_fern_admin: str = ""
+    # Plugin-Marketplace (classroom.plugin/1): optionale Verzeichnis-URL mit verfügbaren
+    # Plugins (JSON-Liste) und Entwicklerschalter für private Adressen/HTTP (nur Tests).
+    plugin_directory_url: str = ""
+    plugin_allow_private: bool = False
+    catalog_release_classes: tuple[str, ...] = ()
 
     @property
     def database(self) -> Path:
         from .db import DB_NAME
         return self.data_dir / (DB_NAME if self.product == 'legacy' else f'{self.product}.sqlite3')
+
+    @property
+    def release_root(self) -> Path:
+        return self.data_dir / "releases"
 
     @property
     def lti_configured(self) -> bool:
@@ -114,6 +173,11 @@ class Settings:
         """Alle oeffentlichen Adressen dieser Instanz (LTI-target_link_uri, Redirects)."""
         return (self.base_url, *self.extra_base_urls)
 
+    def peer_token(self, name: str) -> str:
+        """Bearer-Token für einen Peer aus PEER_API_TOKEN_<NAME> (bzw. …_FILE als Docker-Secret)."""
+        schluessel = re.sub(r"[^A-Z0-9]", "_", str(name).upper())
+        return _env("PEER_API_TOKEN_" + schluessel)
+
     @classmethod
     def from_env(cls) -> "Settings":
         missing = [name for name in ("CODE_PEPPER", "TEACHER_PASSWORD_HASH", "PUBLISH_KEY") if not _env(name)]
@@ -127,9 +191,40 @@ class Settings:
         product = configured_product()
         if product != 'legacy' and _env('OM_EXTRA_BASE_URLS'):
             raise RuntimeError('Getrennte Instanzen erlauben keine zusätzlichen Domains')
+        selection = _env("OM_CATALOG_RELEASE_CLASSES").strip()
+        classes = tuple(part.strip() for part in selection.split(",")) if selection else ()
+        if classes and (product != "classroom" or len(set(classes)) != len(classes)
+                        or any(not re.fullmatch(r"klasse-[0-9]{2}", name) for name in classes)):
+            raise RuntimeError("OM_CATALOG_RELEASE_CLASSES benötigt eindeutige Klassen auf Classroom")
         default_url = DEFAULT_BASE_URL
+        spiele_fern_url = _env('OM_SPIELE_FERN_URL').rstrip('/')
+        spiele_fern_code = _env('OM_SPIELE_FERN_CODE')
+        spiele_fern_admin = _env('OM_SPIELE_FERN_ADMIN')
+        if any((spiele_fern_url, spiele_fern_code, spiele_fern_admin)) and not all(
+                (spiele_fern_url, spiele_fern_code, spiele_fern_admin)):
+            raise RuntimeError('OM_SPIELE_FERN_URL, OM_SPIELE_FERN_CODE und OM_SPIELE_FERN_ADMIN gemeinsam setzen')
+        if spiele_fern_code and not re.fullmatch(r'[0-9]{4}', spiele_fern_code):
+            raise RuntimeError('OM_SPIELE_FERN_CODE muss vierstellig sein')
+        if spiele_fern_admin and len(spiele_fern_admin) < 32:
+            raise RuntimeError('OM_SPIELE_FERN_ADMIN muss mindestens 32 Zeichen lang sein')
+        if spiele_fern_url:
+            ziel = urlsplit(spiele_fern_url)
+            if (ziel.scheme not in ('http', 'https') or not ziel.hostname or ziel.query or ziel.fragment
+                    or ziel.username or ziel.password):
+                raise RuntimeError('OM_SPIELE_FERN_URL ist ungültig')
+            if ziel.scheme == 'http' and ziel.hostname not in ('127.0.0.1', 'localhost', '::1'):
+                raise RuntimeError('HTTP für OM_SPIELE_FERN_URL ist nur auf Loopback erlaubt')
+        plugin_directory_url = _env("OM_PLUGIN_DIRECTORY_URL").rstrip("/")
+        if plugin_directory_url:
+            ziel = urlsplit(plugin_directory_url)
+            if (ziel.scheme not in ('http', 'https') or not ziel.hostname or ziel.query or ziel.fragment
+                    or ziel.username or ziel.password):
+                raise RuntimeError('OM_PLUGIN_DIRECTORY_URL ist ungültig')
+            if ziel.scheme == 'http' and ziel.hostname not in ('127.0.0.1', 'localhost', '::1'):
+                raise RuntimeError('HTTP für OM_PLUGIN_DIRECTORY_URL ist nur auf Loopback erlaubt')
         settings = cls(
             product=product,
+            catalog_release_classes=classes,
             base_url=(_env("OM_BASE_URL") or default_url).rstrip("/"),
             extra_base_urls=tuple(u.strip().rstrip("/") for u in _env("OM_EXTRA_BASE_URLS").split(",") if u.strip()),
             data_dir=Path(_env("OM_DATA_DIR") or "/data"),
@@ -144,10 +239,22 @@ class Settings:
             lti_salts=lti_salts,
             lti_platforms=lti_platforms,
             teacher_api_token=_env("TEACHER_API_TOKEN"),
+            peer_apis=parse_peer_apis(_env("OM_PEER_APIS")),
+            spiele_fern_url=spiele_fern_url,
+            spiele_fern_code=spiele_fern_code,
+            spiele_fern_admin=spiele_fern_admin,
+            plugin_directory_url=plugin_directory_url,
+            plugin_allow_private=_env("OM_PLUGIN_ALLOW_PRIVATE") == "1",
         )
         # LTI 1.3 über plain HTTP wäre angreifbar (id_token im Klartext-POST): nur HTTPS erlauben
         # (lokale Entwicklung auf localhost/127.0.0.1 ausgenommen).
-        if settings.lti_configured and not settings.base_url.startswith("https://") \
-                and "localhost" not in settings.base_url and "127.0.0.1" not in settings.base_url:
-            raise RuntimeError('LTI 1.3 benötigt HTTPS für OM_BASE_URL')
+        if settings.lti_configured:
+            try:
+                basis = urlsplit(settings.base_url)
+                basis.port
+            except ValueError:
+                raise RuntimeError('LTI 1.3 benötigt eine gültige HTTPS-URL für OM_BASE_URL') from None
+            if (not basis.hostname or basis.scheme != "https"
+                    and not (basis.scheme == "http" and basis.hostname in LOOPBACK_HOSTS)):
+                raise RuntimeError('LTI 1.3 benötigt HTTPS für OM_BASE_URL')
         return settings

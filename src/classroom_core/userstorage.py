@@ -23,8 +23,8 @@ from fastapi.responses import JSONResponse
 from .codes import is_valid_format, verify_code
 from .config import Settings
 from .diagnose import bogen_key, bogen_werte, finde_bogen, gueltige_werte
-from .manifest import einsatz_teile
-from .stats import load_manifest
+from .catalog.schema_v1 import einsatz_teile
+from .catalog import classroom_reader
 
 KEY_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 MAX_VALUE_BYTES = 16 * 1024
@@ -63,17 +63,18 @@ async def get_storage(request: Request, settings: Settings, db: sqlite3.Connecti
     return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
 
-def _bogen_speichern(settings: Settings, db: sqlite3.Connection, who: dict, body: dict) -> JSONResponse:
-    klasse, wahl = who["klasse"], body["bogen"]
-    alt, neu = body.get("vorher"), body.get("value")
-    if (not isinstance(wahl, str) or not wahl or not gueltige_werte(alt) or not gueltige_werte(neu)):
-        return JSONResponse({"detail": "Ungültige Einschätzung."}, status_code=400)
-    manifest = load_manifest(settings.webroot, klasse)
-    bogen = finde_bogen(manifest, wahl)
+class DiagnoseError(ValueError):
+    def __init__(self, message, status=409):
+        super().__init__(message)
+        self.status = status
+
+
+def save_diagnosis(db: sqlite3.Connection, who: dict, bogen: dict | None, alt: dict, neu: dict) -> dict:
+    """Einen bereits autorisierten Bogen gegen den zuletzt gelesenen Stand speichern."""
+    klasse = who["klasse"]
     if not bogen or neu.keys() - {item["nr"] for item in bogen["items"]}:
-        return JSONResponse({"detail": "Der Bogen wurde geändert. Bitte neu laden."}, status_code=409)
+        raise DiagnoseError("Der Bogen wurde geändert. Bitte neu laden.")
     key = bogen_key(klasse, bogen)
-    db.execute("BEGIN IMMEDIATE")
     with db:
         row = db.execute("SELECT value FROM user_storage WHERE code_id = ? AND key = 'diagnose'", (who["id"],)).fetchone()
         try:
@@ -81,19 +82,32 @@ def _bogen_speichern(settings: Settings, db: sqlite3.Connection, who: dict, body
         except ValueError:
             gespeichert = None
         if not isinstance(gespeichert, dict):
-            return JSONResponse({"detail": "Die gespeicherte Diagnose konnte nicht gelesen werden."}, status_code=409)
+            raise DiagnoseError("Die gespeicherte Diagnose konnte nicht gelesen werden.")
         aktuell, erst = bogen_werte(gespeichert, klasse, bogen)
         if (aktuell or {}) != alt:
-            return JSONResponse({"detail": "Dieser Bogen wurde inzwischen geändert. Bitte neu laden."}, status_code=409)
+            raise DiagnoseError("Dieser Bogen wurde inzwischen geändert. Bitte neu laden.")
         gespeichert[key] = neu
         gespeichert[BOGENWEISE] = True
         if erst or (alt and alt != neu):
             erst = gespeichert[key + "|erst"] = erst or alt
         raw = json.dumps(gespeichert, ensure_ascii=False)
         if len(raw.encode()) > MAX_DIAGNOSE_BYTES:
-            return JSONResponse({"detail": "Diagnosespeicher voll."}, status_code=400)
+            raise DiagnoseError("Diagnosespeicher voll.", 400)
         _speichern(db, who["id"], "diagnose", raw)
-    return JSONResponse({"ok": True, "key": "diagnose", "value": neu, "erst": erst})
+    return {"value": neu, "erst": erst}
+
+
+def _bogen_speichern(settings: Settings, db: sqlite3.Connection, who: dict, body: dict) -> JSONResponse:
+    klasse, wahl = who["klasse"], body["bogen"]
+    alt, neu = body.get("vorher"), body.get("value")
+    if (not isinstance(wahl, str) or not wahl or not gueltige_werte(alt) or not gueltige_werte(neu)):
+        return JSONResponse({"detail": "Ungültige Einschätzung."}, status_code=400)
+    manifest = classroom_reader(settings, required=True).manifest_v1(klasse)
+    try:
+        result = save_diagnosis(db, who, finde_bogen(manifest, wahl), alt, neu)
+    except DiagnoseError as error:
+        return JSONResponse({"detail": str(error)}, status_code=error.status)
+    return JSONResponse({"ok": True, "key": "diagnose", **result})
 
 
 def _speichern(db: sqlite3.Connection, code_id: int, key: str, raw: str) -> None:
@@ -158,8 +172,6 @@ async def put_storage(request: Request, settings: Settings, db: sqlite3.Connecti
     limit = MAX_DONE_BYTES if key == "done" else MAX_VALUE_BYTES
     if len(raw.encode()) > limit:
         return JSONResponse({"detail": f"value zu groß (max. {limit // 1024} KiB)."}, status_code=400)
-    if key in ("diagnose", "done"):
-        db.execute("BEGIN IMMEDIATE")
     with db:
         if key == "diagnose":
             bisher = _bisheriger_wert(db, who["id"], key)
@@ -172,3 +184,27 @@ async def put_storage(request: Request, settings: Settings, db: sqlite3.Connecti
                 return JSONResponse({"detail": "Fortschrittsspeicher voll."}, status_code=400)
         _speichern(db, who["id"], key, raw)
     return JSONResponse({"ok": True, "key": key})
+
+
+def view_done(db, code_id):
+    value = _bisheriger_wert(db, code_id, "done")
+    return value if isinstance(value, dict) else {}
+
+
+def view_diagnose(db, code_id):
+    value = _bisheriger_wert(db, code_id, "diagnose")
+    return value if isinstance(value, dict) else {}
+
+
+def save_view_result(db, code_id, key, result, *, write=None):
+    """Einen Einsatz ergänzen; ``write`` läuft in derselben Transaktion."""
+    with db:
+        previous = view_done(db, code_id)
+        merged = _done_verbinden(previous, {**previous, key: result})
+        raw = json.dumps(merged, ensure_ascii=False, allow_nan=False)
+        if len(raw.encode()) > MAX_DONE_BYTES:
+            raise ValueError("Fortschrittsspeicher voll.")
+        _speichern(db, code_id, "done", raw)
+        if write is not None:
+            write()
+        return merged[key]

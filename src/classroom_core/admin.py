@@ -113,14 +113,16 @@ async def revoke_code(request: Request, settings: Settings, db: sqlite3.Connecti
     code = normalize(str((body or {}).get("code") or "")) if body else ""
     if not is_valid_format(code):
         return _bad("Code fehlt oder ist ungültig.")
-    cur = db.execute("UPDATE codes SET revoked = 1 WHERE hash = ?", (hash_code(code, settings.code_pepper),))
-    db.commit()
-    if not cur.rowcount:
-        return _bad("Code unbekannt.", 404)
-    # Sperren löscht die Daten sofort (Phase 6); die Zeile bleibt bis Ablauf als Label bestehen.
-    from .cleanup import purge_code_data
-    row = db.execute("SELECT id FROM codes WHERE hash = ?", (hash_code(code, settings.code_pepper),)).fetchone()
-    purged = purge_code_data(db, row[0]) if row else {"events": 0, "xapi": 0, "user_storage": 0}
+    from .cleanup import _purge_code_data
+    with db:
+        cur = db.execute("UPDATE codes SET revoked = 1 WHERE hash = ?",
+                         (hash_code(code, settings.code_pepper),))
+        if not cur.rowcount:
+            return _bad("Code unbekannt.", 404)
+        # Sperren löscht die Daten sofort (Phase 6); die Zeile bleibt bis Ablauf als Label bestehen.
+        row = db.execute("SELECT id FROM codes WHERE hash = ?",
+                         (hash_code(code, settings.code_pepper),)).fetchone()
+        purged = _purge_code_data(db, row[0])
     return JSONResponse({"revoked": True, "purged": purged})
 
 
@@ -128,17 +130,17 @@ def revoke_code_by_id(db: sqlite3.Connection, code_id: int) -> dict:
     """Code per ID sperren und seine Daten sofort löschen — wie revoke_code, aber für das
     Lehrkraft-Dashboard (dort liegt die ID vor, nicht der Klartext-Code). LookupError bei
     unbekannter ID; bereits gesperrte Codes sind idempotent (kein erneutes Purge)."""
-    from .cleanup import purge_code_data
-    row = db.execute("SELECT revoked FROM codes WHERE id = ?", (code_id,)).fetchone()
-    if not row:
-        raise LookupError("Unbekannter Code.")
-    if row[0]:
-        return {"revoked": True, "bereits_gesperrt": True,
-                "purged": {"events": 0, "xapi": 0, "user_storage": 0}}
-    db.execute("UPDATE codes SET revoked = 1 WHERE id = ?", (code_id,))
-    # Sperren löscht die Daten sofort (Phase 6); die Zeile bleibt bis Ablauf als Label bestehen.
-    purged = purge_code_data(db, code_id)
-    db.commit()
+    from .cleanup import _purge_code_data
+    with db:
+        row = db.execute("SELECT revoked FROM codes WHERE id = ?", (code_id,)).fetchone()
+        if not row:
+            raise LookupError("Unbekannter Code.")
+        if row[0]:
+            return {"revoked": True, "bereits_gesperrt": True,
+                    "purged": {"events": 0, "xapi": 0, "user_storage": 0}}
+        db.execute("UPDATE codes SET revoked = 1 WHERE id = ?", (code_id,))
+        # Sperren löscht die Daten sofort (Phase 6); die Zeile bleibt bis Ablauf als Label bestehen.
+        purged = _purge_code_data(db, code_id)
     return {"revoked": True, "purged": purged}
 
 
@@ -153,9 +155,9 @@ def set_expiry(db: sqlite3.Connection, code_id: int, expires: str) -> str:
         raise ValueError("Das Ablaufdatum ist kein gültiges Datum.")
     if parsed < date.today():
         raise ValueError("Das Ablaufdatum liegt in der Vergangenheit — der Code würde sofort gelöscht.")
-    if not db.execute("UPDATE codes SET expires = ? WHERE id = ?", (expires, code_id)).rowcount:
-        raise LookupError("Unbekannter Code.")
-    db.commit()
+    with db:
+        if not db.execute("UPDATE codes SET expires = ? WHERE id = ?", (expires, code_id)).rowcount:
+            raise LookupError("Unbekannter Code.")
     return expires
 
 

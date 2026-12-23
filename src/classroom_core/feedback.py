@@ -3,7 +3,8 @@
 Die Einstiegsseite (webroot/zeitstrahl.js) bietet pro Material (Blatt) eine Schnellbewertung
 („hilfreich“ / „nicht hilfreich“) und optional einen kurzen Freitext an. Gemeldet wird als
 Event type='feedback' mit stunde = Stundenkennung und
-data = {material: <name>, titel?, wert: 'hilfreich'|'nicht-hilfreich', text?, geraet?}:
+data = {material: <name>, titel?, wert: 'hilfreich'|'nicht-hilfreich', grund?, text?, geraet?}.
+Nach einer Übungsrunde trägt das Event zusätzlich die Set-Kennung (set_id); material ist dann das Set.
 
 - Schülercodes (kind='einzeln'): eine Meldung je Code; die neueste Bewertung zählt.
 - Klassencodes: mehrere Kinder teilen den Code; die zufällige Geräte-Kennung `geraet`
@@ -21,9 +22,10 @@ import json
 import re
 import sqlite3
 
-from .manifest import stunden_aliasse, stunden_id
+from .catalog.schema_v1 import stunden_aliasse, stunden_id
 
 WERTE = ("hilfreich", "nicht-hilfreich")
+GRUENDE = {"zu-schwer": "zu schwer", "unklar": "Erklärung unklar", "technik": "Technik defekt"}
 MAX_TEXT = 280          # Freitext je Meldung (Zeichen)
 MAX_TITEL = 200
 MAX_TEXTE = 100         # soviele Freitexte je Material behält die Auswertung (neueste zuerst)
@@ -68,16 +70,17 @@ def hatte_nicht_hilfreich(db: sqlite3.Connection, code_id: int, typ: str, manife
             angaben.update(stunden_aliasse(s))
             if s.get("datum"):
                 angaben.add(str(s["datum"]))
+    art = db.execute('SELECT kind FROM codes WHERE id=?', (code_id,)).fetchone()
     neueste: dict[str, tuple[int, str]] = {}
     for ts, e_stunde, data_json in db.execute(
-            "SELECT ts, stunde, data FROM events WHERE code_id = ? AND type = 'feedback'", (code_id,)):
+            "SELECT ts, stunde, data FROM events WHERE code_id = ? AND type = 'feedback' ORDER BY ts,id", (code_id,)):
         try:
             d = json.loads(data_json)
         except ValueError:
             continue
         if not gueltiges_event(d) or d["material"] != material or (e_stunde or "") not in angaben:
             continue
-        key = d.get("geraet") or ""
+        key = (d.get('geraet') or '') if art and art[0] == 'klasse' else ''
         if key not in neueste or ts >= neueste[key][0]:
             neueste[key] = (ts, d["wert"])
     return any(w == "nicht-hilfreich" for _, w in neueste.values())
@@ -91,6 +94,10 @@ def gueltiges_event(data) -> bool:
     if not isinstance(material, str) or not 1 <= len(material) <= 128 or "|" in material:
         return False
     if data.get("wert") not in WERTE:
+        return False
+    grund = data.get("grund")
+    if grund is not None and (data["wert"] != "nicht-hilfreich" or not isinstance(grund, str)
+                              or grund not in GRUENDE):
         return False
     titel = data.get("titel")
     if titel is not None and (not isinstance(titel, str) or len(titel) > MAX_TITEL):
@@ -124,15 +131,17 @@ def auswertung(db: sqlite3.Connection, klasse: str, manifest: dict | None) -> di
     """Feedback je Material der Klasse: neueste Bewertung je (Code, Gerät, Material) zählt,
     Freitexte werden alle aufgeführt (neueste zuerst, max. MAX_TEXTE je Material).
     Unbekannte Stunden/Materialien (z. B. nach einem Publish entfernt) bleiben als Roh groupiert erhalten."""
+    from .stats import manifest_index
     by_key: dict[tuple[str, str], dict] = {}
     for m in materialien(manifest):
         for sid in {m["stunde"], *m["aliase"], m["datum"]}:
             if sid:
                 by_key.setdefault((sid, m["name"]), m)
+    uebungen = manifest_index(manifest)
     neueste: dict[tuple, dict] = {}
     texte: list[dict] = []
-    for cid, label, kind, ts, eid, stunde, data_json in db.execute(
-            "SELECT c.id, c.label, c.kind, e.ts, e.id, e.stunde, e.data FROM events e"
+    for cid, label, kind, ts, eid, stunde, set_id, data_json in db.execute(
+            "SELECT c.id, c.label, c.kind, e.ts, e.id, e.stunde, e.set_id, e.data FROM events e"
             " JOIN codes c ON c.id = e.code_id"
             " WHERE e.type = 'feedback' AND c.klasse = ? AND c.revoked = 0 ORDER BY e.ts, e.id", (klasse,)):
         try:
@@ -141,15 +150,20 @@ def auswertung(db: sqlite3.Connection, klasse: str, manifest: dict | None) -> di
             continue
         if not gueltiges_event(d):
             continue
-        meta = by_key.get((stunde or "", d["material"]))
+        if set_id:
+            uebung = uebungen.get((stunde or "", set_id))
+            meta = {**uebung, "pdf": "", "rolle": ""} if uebung else None
+        else:
+            meta = by_key.get((stunde or "", d["material"]))
         gkey = (meta["stunde"] if meta else (stunde or ""), d["material"])
         basis = {"code_id": cid, "label": label, "kind": kind, "geraet": d.get("geraet"),
                  "stunde": gkey[0], "material": d["material"],
                  "titel": meta["titel"] if meta else (d.get("titel") or d["material"]),
                  "datum": meta["datum"] if meta else "", "stundentitel": meta["stundentitel"] if meta else "",
                  "pdf": meta["pdf"] if meta else "", "rolle": meta["rolle"] if meta else "",
-                 "wert": d["wert"], "ts": ts}
-        neueste[(cid, d.get("geraet") or "", gkey)] = basis   # ORDER BY ts: die neueste gewinnt
+                 "wert": d["wert"], "grund": d.get("grund"), "uebung": bool(set_id), "ts": ts}
+        geraet = (d.get('geraet') or '') if kind == 'klasse' else ''
+        neueste[(cid, geraet, gkey)] = basis
         if isinstance(d.get("text"), str) and d["text"].strip():
             texte.append({**basis, "text": d["text"]})
     gruppen: dict[tuple, dict] = {}
@@ -160,12 +174,15 @@ def auswertung(db: sqlite3.Connection, klasse: str, manifest: dict | None) -> di
             g = gruppen[(e["stunde"], e["material"])] = {
                 "stunde": e["stunde"], "material": e["material"], "titel": e["titel"], "datum": e["datum"],
                 "stundentitel": e["stundentitel"], "pdf": e["pdf"], "rolle": e["rolle"],
-                "hilfreich": 0, "nicht_hilfreich": 0, "texte": []}
+                "uebung": e["uebung"],
+                "hilfreich": 0, "nicht_hilfreich": 0, "gruende": {}, "texte": []}
         return g
 
     for e in neueste.values():
         g = _gruppe(e)
         g["hilfreich" if e["wert"] == "hilfreich" else "nicht_hilfreich"] += 1
+        if e["grund"]:
+            g["gruende"][e["grund"]] = g["gruende"].get(e["grund"], 0) + 1
     for t in texte:
         _gruppe(t)["texte"].append({"label": t["label"], "kind": t["kind"], "geraet": t["geraet"],
                                    "ts": t["ts"], "text": t["text"]})

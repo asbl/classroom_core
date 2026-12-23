@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from classroom_core import instances, security
-from classroom_core.config import Settings
+from classroom_core.config import Settings, parse_peer_apis
 from classroom_core.lti_core import NonceStore
 from classroom_core.routes import register_learning_routes
 from classroom_core.runtime import learning_lifespan
@@ -86,6 +86,17 @@ def test_lti_erzwingt_https(monkeypatch, tmp_path):
     assert Settings.from_env().lti_configured
     monkeypatch.setenv("OM_BASE_URL", "http://localhost:8000")
     assert Settings.from_env().lti_configured  # lokale Entwicklung ausgenommen
+    monkeypatch.setenv("OM_BASE_URL", "http://localhost.evil.example")
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        Settings.from_env()
+
+
+def test_peer_apis_erzwingen_https_und_exakten_loopback():
+    assert parse_peer_apis("lokal=http://127.0.0.1:8000")["lokal"] == "http://127.0.0.1:8000"
+    for ungueltig in ("peer=http://localhost.evil.example", "peer=http://127.0.0.1.evil.example",
+                      "peer=https://user:pw@example.org", "peer=https://example.org/?x=1"):
+        with pytest.raises(RuntimeError, match="Peer-URL"):
+            parse_peer_apis(ungueltig)
 
 
 def test_client_key_ignoriert_x_real_ip_ohne_proxy_flag(monkeypatch):

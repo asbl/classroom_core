@@ -19,7 +19,10 @@ PRODUCTS = ('material', 'classroom', 'courses')
 MATERIAL = ('codes', 'events', 'user_storage', 'xapi_statements', 'foerder', 'foerder_empfaenger',
             'loesung_freigabe', 'hervorhebung')
 GRUPPENTABELLEN = (*gruppen.TABELLEN, *gruppen.UNTERRICHT, *gruppen.ABGABE_SYNC,
-                   'classroom_lernstand5', 'classroom_lernstand5_auftraege')
+                   'classroom_lernstand5', 'classroom_lernstand5_auftraege', 'classroom_lernstand5_vergabe',
+                   'classroom_lernstand5_aufbewahrung', 'classroom_lernstand5_verlauf',
+                   'classroom_lernstand5_nachtest', 'classroom_lernstand5_mit_tageswerten',
+                   'classroom_lernstand5_tageswerte')
 CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'classroom_auftraege', 'classroom_pseudonyme', 'classroom_fortschritt',
              'classroom_runden', 'classroom_feedback', 'classroom_sessions',

@@ -15,7 +15,8 @@ def test_grenzen_lernstand21():
             stufen(bad)
 
 
-def test_migration_und_zuordnung(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", [16, 18, 19, 20, 21])
+def test_migration_und_zuordnung(tmp_path, monkeypatch, version):
     from contextlib import closing
     from types import SimpleNamespace
     from classroom_core import db
@@ -23,7 +24,7 @@ def test_migration_und_zuordnung(tmp_path, monkeypatch):
 
     path = tmp_path / "bestand.db"
     with monkeypatch.context() as mp:
-        mp.setattr(db, "MIGRATIONS", db.MIGRATIONS[:16])
+        mp.setattr(db, "MIGRATIONS", db.MIGRATIONS[:version])
         with closing(db.connect(path)) as old:
             old.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
                         VALUES(1,'admin','test','2026','admin')""")
@@ -36,20 +37,33 @@ def test_migration_und_zuordnung(tmp_path, monkeypatch):
             old.execute("""INSERT INTO classroom_auftraege(lehrer_id,code_hash,titel,positionen,expires,created)
                         VALUES(1,'alt','[5a] Division üben','[]','2099-01-01','2026')""")
     with closing(db.connect(path)) as conn:
-        def anlegen(zuordnung):
+        def anlegen(zuordnung, vorgang="a"*32, bereiche=None):
             return create_auftrag(conn, SimpleNamespace(code_pepper="test"), lehrer_id=1,
                 titel="[5a] Division üben", modus="code", gruppe_id=1, expires="2099-01-01",
                 positionen=[{"titel": "Teilen"}], ausgabe=dict(ziel=[1, 2], portal=True,
-                    faellig="", aufgabe="", lernstand5=zuordnung))[0]["id"]
+                    faellig="", aufgabe="", lernstand5=zuordnung, vorgang=vorgang,
+                    bereiche=[2] if bereiche is None else bereiche))[0]["id"]
 
         assert not conn.execute("SELECT * FROM classroom_lernstand5_auftraege").fetchall()
+        korrekt = {1: 3, 2: 2}
+        conn.execute("UPDATE classroom_mitglieder SET code_hash='a', ticket='a' WHERE id=1")
+        with pytest.raises(ClassroomError, match="inaktiv"):
+            anlegen(korrekt)
+        conn.execute("UPDATE classroom_mitglieder SET code_hash='b', ticket='b' WHERE id=2")
+        for falsch in ([], [5], [True], [2, 1]):
+            with pytest.raises(ClassroomError, match="Förderplanung"):
+                anlegen(korrekt, bereiche=falsch)
         for fehler in ({1: 3}, {1: 1, 2: 2}, {1: 3, 2: 3}, {1: 3, 2: 99}):
             with pytest.raises(ClassroomError) as exc:
                 anlegen(fehler)
             assert exc.value.status == 409
             assert conn.execute("SELECT id FROM classroom_auftraege").fetchall() == [(1,)]
             assert not conn.execute("SELECT * FROM classroom_zielgruppe").fetchall()
-        aid = anlegen({1: 3, 2: 2})
+        aid = anlegen(korrekt)
+        with pytest.raises(ClassroomError, match="bereits vergeben"):
+            anlegen(korrekt)
+        assert conn.execute("SELECT auftrag,bereiche FROM classroom_lernstand5_vergabe").fetchall() == [(aid, "[2]")]
+        assert conn.execute("SELECT COUNT(*) FROM classroom_auftraege").fetchone() == (2,)
         sql = "SELECT mitglied,erhebung FROM classroom_lernstand5_auftraege ORDER BY mitglied"
         assert conn.execute(sql).fetchall() == [(1, 3), (2, 2)]
         conn.execute("DELETE FROM classroom_lernstand5 WHERE id=3")
@@ -58,4 +72,61 @@ def test_migration_und_zuordnung(tmp_path, monkeypatch):
         assert conn.execute(sql).fetchall() == [(1, None)]
         conn.execute("DELETE FROM classroom_auftraege WHERE id=?", (aid,))
         assert not conn.execute(sql).fetchall()
+        assert not conn.execute("SELECT * FROM classroom_lernstand5_vergabe").fetchall()
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_gleichzeitige_vergabe(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Barrier
+    from types import SimpleNamespace
+    from classroom_core import db
+    from classroom_core.classroom_basis import ClassroomError, create_auftrag
+
+    path = tmp_path / "parallel.db"
+    start = Barrier(2)
+
+    def vergeben(conn):
+        start.wait(timeout=5)
+        try:
+            create_auftrag(conn, SimpleNamespace(code_pepper="test"), lehrer_id=1,
+                           titel="Üben", modus="code", gruppe_id=1, expires="2099-01-01",
+                           positionen=[{"titel": "Teilen"}],
+                           ausgabe=dict(ziel=[1], portal=True, faellig="", aufgabe="",
+                                        lernstand5={1: 1}, vorgang="b"*32, bereiche=[2]))
+        except ClassroomError as exc:
+            return exc.status
+        return 201
+
+    with closing(db.connect(path)) as first, closing(db.connect(path)) as second:
+        first.execute("""INSERT INTO classroom_lehrer(id,username,passwort_hash,created,rolle)
+                         VALUES(1,'admin','test','2026','admin')""")
+        first.execute("INSERT INTO classroom_gruppen(lehrer_id,name) VALUES(1,'5a')")
+        first.execute("""INSERT INTO classroom_mitglieder(gruppe,kuerzel,code_hash,ticket)
+                         VALUES(1,'Igel','a','a')""")
+        first.execute("""INSERT INTO classroom_lernstand5
+            (mitglied,datum,subtraktion,multiplikation,division,operationen,zahlen)
+            VALUES(1,'2026-09-10',1,2,3,14,9)""")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(vergeben, (first, second))) == [201, 409]
+        for table in ("auftraege", "zielgruppe", "lernstand5_vergabe", "lernstand5_auftraege"):
+            assert first.execute(f"SELECT COUNT(*) FROM classroom_{table}").fetchone() == (1,)
+
+
+def test_rundenstand_nach_bereich_und_schultag():
+    from classroom_core.lernstand5 import rundenstand, Rundensumme
+
+    erste, tage = rundenstand([2, 2, 4, None], [
+        (0, "2025-01-03T22:00:00+00:00", 2, 1, 0),
+        (0, "2025-01-02T23:00:00+00:00", 8, 7, 5),
+        (1, "2025-01-03T23:00:00+00:00", 4, 0, 0),
+        (2, "2025-01-03T20:00:00+00:00", 3, 2, None),
+        (3, "2025-01-03T20:00:00+00:00", 8, 7, 6),
+        (1, "2025-01-02T20:00:00+00:00", 0, 0, 0),
+    ])
+    assert erste == [(2, "2025-01-03"), (2, "2025-01-04"), (4, "2025-01-03"), (None, None)]
+    assert tage == [(2, "2025-01-03", Rundensumme(2, 10, 8, 5)),
+                    (2, "2025-01-04", Rundensumme(1, 4, 0, 0)),
+                    (4, "2025-01-03", Rundensumme(1, 3, 2, None))]
+    assert tage[2][2].plus(Rundensumme(1, 4, 2, 2)) == Rundensumme(2, 7, 4, None)

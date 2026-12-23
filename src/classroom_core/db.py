@@ -557,9 +557,54 @@ def _migration_17(db):
     foerder_schema(db)
 
 
+def _migration_18(db):
+    """Serverseitige Kompetenztest-Versuche; niemals Antworttexte speichern."""
+    db.execute("""CREATE TABLE IF NOT EXISTS kompetenztest_attempts (
+  attempt_id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,                 -- code:<id>:<aktion>, player:<attempt> oder teacher:<id>
+  material TEXT NOT NULL,              -- SHA256 der Testdatei
+  kompetenzen TEXT NOT NULL,           -- JSON-Liste der beim Start erlaubten Kompetenzen
+  seed INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  expires INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS idx_kompetenztest_attempts_expiry
+               ON kompetenztest_attempts(expires)""")
+
+
+def _migration_19(db):
+    """Vergabe und Kompetenzbereiche bleiben ausschließlich im Lehrkraftbereich."""
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_lernstand5_vergabe (
+        auftrag INTEGER PRIMARY KEY REFERENCES classroom_auftraege(id) ON DELETE CASCADE,
+        vorgang TEXT NOT NULL UNIQUE,
+        bereiche TEXT NOT NULL CHECK(json_valid(bereiche) AND json_type(bereiche)='array')
+    ) STRICT""")
+
+
+def _migration_20(db):
+    from .lernstand5 import verlauf_schema
+    verlauf_schema(db)
+
+
+def _migration_21(db):
+    from .lernstand5 import nachtest_schema
+    nachtest_schema(db)
+
+
+def _migration_22(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_lernstand5_mit_tageswerten (
+        auftrag INTEGER PRIMARY KEY REFERENCES classroom_lernstand5_aufbewahrung(auftrag) ON DELETE CASCADE
+    ) STRICT""")
+    db.execute("""CREATE TABLE IF NOT EXISTS classroom_lernstand5_tageswerte (
+        verlauf INTEGER PRIMARY KEY REFERENCES classroom_lernstand5_verlauf(id) ON DELETE CASCADE,
+        werte TEXT NOT NULL CHECK(json_valid(werte) AND json_type(werte)='array')
+    ) STRICT""")
+
+
 MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
               _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12, _migration_13, _migration_14,
-              _migration_15, _migration_16, _migration_17)
+              _migration_15, _migration_16, _migration_17, _migration_18, _migration_19, _migration_20, _migration_21, _migration_22)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

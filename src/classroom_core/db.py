@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS events (
   code_id INTEGER NOT NULL REFERENCES codes(id),
   ts INTEGER NOT NULL,                  -- Unix-Sekunden; vom Client gemeldeter Zeitpunkt
   received TEXT NOT NULL,               -- Server-Zeitpunkt des Empfangs (ISO)
-  type TEXT NOT NULL,                   -- task | round | session | open | diagnose | feedback
+  type TEXT NOT NULL,                   -- task | round | session | open | diagnose | feedback | test
   set_id TEXT,                          -- Uebungsset aus dem Publish-Manifest
   stunde TEXT,                          -- Datum der Stunde (JJJJ-MM-TT)
   version TEXT,                         -- App-Version (sha256[:16] der App-Datei beim Publish, bzw. vom Client gemeldet)
@@ -532,8 +532,25 @@ def _migration_12(db: sqlite3.Connection) -> None:
     db.execute("UPDATE classroom_views SET published=1 WHERE public_id IS NOT NULL")
 
 
+def _migration_13(db: sqlite3.Connection) -> None:
+    """Serverseitige Kompetenztest-Versuche; niemals Antworttexte speichern."""
+    db.execute("""CREATE TABLE IF NOT EXISTS kompetenztest_attempts (
+  attempt_id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,                 -- code:<id>:<aktion>, player:<attempt> oder teacher:<id>
+  material TEXT NOT NULL,              -- SHA256 der Testdatei
+  kompetenzen TEXT NOT NULL,           -- JSON-Liste der beim Start erlaubten Kompetenzen
+  seed INTEGER NOT NULL,
+  created INTEGER NOT NULL,
+  expires INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS idx_kompetenztest_attempts_expiry
+               ON kompetenztest_attempts(expires)""")
+
+
 MIGRATIONS = (_migration_1, _migration_2, _migration_3, _migration_4, _migration_5, _migration_6,
-              _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12)
+              _migration_7, _migration_8, _migration_9, _migration_10, _migration_11, _migration_12,
+              _migration_13)
 
 
 def _migrate(db: sqlite3.Connection) -> None:

@@ -13,7 +13,10 @@ from .catalog.schema_v1 import einsatz_key, einsatz_teile
 from .diagnose import (boegen as diagnose_boegen, bogen_key, bogen_werte, gueltige_werte,
                        gueltiges_event as diagnose_event_gueltig)
 from .feedback import gueltiges_event as feedback_event_gueltig
+from .diagnose import GERAET_RE, pruefungen
 from .klasse import hervorgehoben, loesungen_gesperrt
+from .kompetenztest import TestFehler, anfrage, lade_test
+from .kompetenztest_attempts import freigabe_aus_query, start_versuch, wert_versuch
 from .userstorage import save_diagnosis, save_view_result, view_diagnose
 from .view_releases import _selection, read_artifact, read_jpeg
 from .view_rules import apply_rules, entries
@@ -50,6 +53,13 @@ def _target(catalog, ref, *, solution=False):
             return None
         params["embed"] = "1"
         return href, urlencode(params), einsatz_key(ref.collection.collection_id, set_id)
+    if not solution and item.category == "exercise" and item.player == "test":
+        href, set_id = version.entry, placement.attrs.get("set")
+        if not (href and href.startswith(catalog.scope + "/tests/") and isinstance(set_id, str) and set_id):
+            return None
+        teil = dict(parse_qsl(urlsplit(placement.attrs.get("url") or "").query)).get("kompetenzen")
+        return (href, urlencode({"kompetenzen": teil}) if teil else "",
+                einsatz_key(ref.collection.collection_id, set_id))
     if (item.category not in ("material", "support")
             or (item.kind == "loesung") != solution):
         return None
@@ -85,6 +95,12 @@ def _diagnose_items(value):
         entry = {"nr": str(item["nr"]), "text": str(item.get("text") or "")}
         if isinstance(item.get("tipp"), str) and item["tipp"]:
             entry["tipp"] = item["tipp"]
+        if isinstance(item.get("beispiel"), str) and item["beispiel"]:
+            entry["beispiel"] = item["beispiel"]
+        if isinstance(item.get("kompetenzen"), list):
+            entry["kompetenzen"] = [k for k in item["kompetenzen"] if isinstance(k, str)]
+        if isinstance(item.get("test"), str):
+            entry["test"] = item["test"]
         items.append(entry)
     return items
 
@@ -102,6 +118,33 @@ def _highlight(lesson, highlights):
     return None
 
 
+def _test_befehl(who, payload, data, action, db):
+    """Fassung ausgeben oder einen serverseitigen Versuch werten; nur Punkte speichern."""
+    try:
+        test = lade_test(data)
+        kennungen, attempt, antworten = anfrage(payload)
+        erlaubt = freigabe_aus_query(test, action.get("query"))
+        owner = f"code:{who['id']}:{action['token']}"
+        if antworten is None:
+            if attempt is not None:
+                raise TestFehler("Ungültiger Testversuch.")
+            return {"antwort": start_versuch(db, test, data, kennungen, owner, erlaubt), "event": None}
+        if attempt is None:
+            raise TestFehler("Testversuch fehlt.")
+        ergebnis, attempt = wert_versuch(db, test, data, kennungen, attempt, antworten, owner, erlaubt)
+    except TestFehler as error:
+        raise LearningInputError(str(error)) from error
+    stunde, set_id = einsatz_teile(action["progress"])
+    event = {"kompetenzen": {k["id"]: [k["richtig"], k["gesamt"]] for k in ergebnis["kompetenzen"]}}
+    geraet = payload.get("geraet")
+    if who["kind"] == "klasse" and geraet is not None:
+        if not isinstance(geraet, str) or not GERAET_RE.fullmatch(geraet):
+            raise LearningInputError("Ungültige Gerätekennung.")
+        event["geraet"] = geraet
+    return {"antwort": ergebnis, "event": {"event_id": attempt, "stunde": stunde, "set_id": set_id,
+                                           "version": action.get("version", ""), "data": event}}
+
+
 def learning_content(root, view, group, token=None, operation=None, *, db, who=None, payload=None):
     """Erneut gegen die aktuelle Auswahl prüfen, auch bei direkten Dateiabrufen."""
     if token is not None and who is None:
@@ -117,7 +160,7 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
     boegen = diagnose_boegen(manifest) if manifest is not None else []
     gespeichert = view_diagnose(db, who["id"]) if who and who["kind"] == "einzeln" else {}
     actions, targets, extras = {}, {}, {}
-    parents, operation_meta = {}, {}
+    parents, operation_meta, tests = {}, {}, {}
     diagnose_seen = set()
     for ref in catalog.placement_refs():
         if ref.section.hidden or not group_matches(ref.collection.group, group):
@@ -139,6 +182,7 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
             if target and not lock:
                 href, query, progress = target
                 record["action"] = {"token": handle, "query": query, "progress": progress}
+                record["action"]["type"] = "pdf"
                 targets[handle] = href
             if lock:
                 record["lock"] = lock
@@ -150,8 +194,11 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
             href, query, progress = target
             version = catalog.version_of(ref.placement)
             actions[key] = {"token": handle, "query": query, "progress": progress,
-                            "version": version.revision or version.version}
+                            "version": version.revision or version.version,
+                            "type": ("test" if item.player == "test" else "app" if progress else "pdf")}
             targets[handle] = href
+            if item.player == "test":
+                tests[ref.collection.collection_id, ref.placement.attrs["set"]] = handle
         if item.category not in ("material", "support") or not isinstance(name, str) or not name:
             continue
         parents[(ref.collection.collection_id, name)] = key
@@ -173,11 +220,23 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
         aliases = [f"{view.scope}|{sid}|{name}" for sid in bogen["stunden_aliasse"]]
         if bogen["alt_eindeutig"]:
             aliases.append(f"{view.scope}|{bogen['datum']}|{name}")
-        extra["diagnose"] = {"token": handle, "items": items, "key": current,
+        extra["diagnose"] = {"token": handle, "items": items, "collection": ref.collection.collection_id,
+                             "geprueft": (pruefungen(db, bogen, who["id"]).get((who["id"], ""), {})
+                                          if who and who["kind"] == "einzeln" else {}), "key": current,
                              "aliases": list(dict.fromkeys(a for a in aliases if a != current)),
                              "value": value or {}, "erst": erst}
         operation_meta[handle] = bogen
     filtered = apply_rules(outline, view.rules, actions=actions, extras=extras)
+    # Einen Test nur anbieten, wenn er in dieser Ansicht auch freigegeben ist.
+    sichtbar = {entry["action"]["token"] for lesson in filtered for entry in entries(lesson) if entry.get("action")}
+    for lesson in filtered:
+        for entry in entries(lesson):
+            if entry.get("diagnose"):
+                collection = entry["diagnose"].pop("collection")
+                for item in entry["diagnose"]["items"]:
+                    handle = tests.get((collection, item.pop("test", None)))
+                    if handle in sichtbar:
+                        item["test"] = handle
     highlights = hervorgehoben(db, view.scope)
     for lesson in filtered:
         highlight = _highlight(lesson, highlights)
@@ -232,14 +291,16 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
                     continue
                 if operation == "bild" and candidate.get("thumbnail") in images:
                     return read_jpeg(directory, selected, *images[candidate["thumbnail"]])
-                if operation == "stand" and action["progress"]:
+                if operation == "stand" and action["type"] == "app":
                     stunde, set_id = einsatz_teile(action["progress"])
                     return {"key": action["progress"], "stunde": stunde, "set_id": set_id,
                             "version": action.get("version", "")}
-                if operation != ("app" if action["progress"] else "pdf"):
+                if operation != action["type"]:
                     raise ReleaseNotFoundError("Material nicht verfügbar.")
                 href = targets[token]
                 data = read_artifact(directory, selected, href, envelope.artifacts[href])
+                if operation == "test":
+                    return _test_befehl(who, payload, data, action, db)
                 if operation == "pdf" and not data.startswith(b"%PDF-"):
                     raise ReleaseStateError("Ungültiges PDF.")
                 return data
@@ -284,6 +345,14 @@ def complete_round(db, who, command, result, event_id=None):
     with db:
         write()
     return result
+
+
+def complete_test(db, who, command):
+    """Punkte je Kompetenz festhalten. Antworten und Aufgabentexte werden nicht gespeichert."""
+    if command["event"]:
+        with db:
+            _insert_event(db, who["id"], _event(who, "test", **command["event"]))
+    return command["antwort"]
 
 
 def complete_learning_action(db, who, operation, command):

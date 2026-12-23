@@ -57,13 +57,42 @@ class ClassroomError(Exception):
 def position_url(pos: dict) -> str:
     """Klassenpfad für Player und Auftrag, ohne die Zuordnungen des Quellmanifests."""
     from urllib.parse import parse_qsl, urlencode, urlsplit
+
+    from .catalog.schema_v1 import test_pfad
     u = pos["url"].lstrip("/")
     if not u.startswith(pos["klasse"] + "/"):
         u = f"{pos['klasse']}/{u}"
     url = urlsplit("/" + u)
     params = [(key, value) for key, value in parse_qsl(url.query, keep_blank_values=True)
               if key not in {"set", "stunde"}]
+    test = test_pfad(url.path)
+    if test:       # Classroom zeigt den Test selbst an; die JSON-Datei enthält Lösungen
+        url = url._replace(path=f"/classroom/test/{test[0]}/{test[1]}")
     return url._replace(query=urlencode(params)).geturl()
+
+
+def position_href(pos: dict, href: str) -> bool:
+    """Prüft eine relative Player-Adresse inklusive Query gegen eine Auftragsposition.
+
+    ``embed=1`` wird vom Classroom-Frame ergänzt und ist deshalb ausdrücklich erlaubt.
+    Alle anderen Parameter, ihre Werte und ihre Anzahl müssen zur Position passen.
+    """
+    from urllib.parse import parse_qsl, urlsplit
+
+    try:
+        erwartet = urlsplit(position_url(pos))
+        tatsaechlich = urlsplit(href)
+        soll = parse_qsl(erwartet.query, keep_blank_values=True)
+        ist = parse_qsl(tatsaechlich.query, keep_blank_values=True)
+    except (TypeError, ValueError, KeyError):
+        return False
+    if ([value for key, value in soll if key == "embed"] not in ([], ["1"])
+            or [value for key, value in ist if key == "embed"] not in ([], ["1"])):
+        return False
+    soll = [(key, value) for key, value in soll if key != "embed"]
+    ist = [(key, value) for key, value in ist if key != "embed"]
+    return (not tatsaechlich.scheme and not tatsaechlich.netloc and not tatsaechlich.fragment
+            and tatsaechlich.path == erwartet.path and sorted(ist) == sorted(soll))
 
 
 # ---------------------------------------------------------------- Beitrittscode
@@ -251,6 +280,7 @@ def _auftrag_row(row) -> dict:
 def delete_auftrag(db: sqlite3.Connection, auftrag_id: int) -> bool:
     # ON DELETE CASCADE (foreign_keys=ON in db.connect) löscht Pseudonyme + Fortschritt.
     with db:
+        db.execute("DELETE FROM kompetenztest_attempts WHERE owner LIKE ?", (f"cr:{auftrag_id}:%",))
         cur = db.execute("DELETE FROM classroom_auftraege WHERE id = ?", (auftrag_id,))
     return cur.rowcount > 0
 

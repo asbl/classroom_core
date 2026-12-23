@@ -9,6 +9,9 @@ Woher die Einschätzungen kommen (Schlüssel `klasse|stunden_id|name`, früher `
 Abgleich („Kalibrierung“): Übungen gehören zu einer Nummer über ihren Titel „Nr. 7 ★★ …“ in derselben Stunde
 wie der Bogen. Nur Schülercodes lassen sich einzeln abgleichen; Klassencode-Aufgaben tragen keine Geräte-Kennung.
 
+Kompetenztest: Verweist eine Nummer auf einen Test (`test`), zählt für den Abgleich das neueste
+Testergebnis statt der Übungen. Events type='test' schreibt nur der Server nach eigener Auswertung.
+
 Förderung je Nummer: `SD_B_<Hash aus Stundenkennung und Bogenname>_<nr>` in der Tabelle foerder.
 Bestehende Förderungen `SD_<JJJJMMTT>_<nr>` bleiben bei eindeutigem Bogendatum gültig.
 """
@@ -22,6 +25,7 @@ import sqlite3
 from collections import Counter
 
 from .klasse import nr_stufe
+from .kompetenztest import bestanden
 from .catalog.schema_v1 import stunden_aliasse, stunden_id
 from .stats import manifest_index
 
@@ -55,7 +59,8 @@ def boegen(manifest: dict | None) -> list[dict]:
     for s in (manifest or {}).get("stunden", []) or []:
         for m in s.get("material") or []:
             if isinstance(m, dict) and isinstance(m.get("diagnose"), list) and m["diagnose"]:
-                items = [{"nr": str(d.get("nr")), "text": str(d.get("text") or "")}
+                items = [{"nr": str(d.get("nr")), "text": str(d.get("text") or ""),
+                          **({"test": d["test"]} if isinstance(d.get("test"), str) else {})}
                          for d in m["diagnose"] if isinstance(d, dict) and NR_RE.match(str(d.get("nr")))]
                 sid, name = stunden_id(s), str(m.get("name") or "")
                 out.setdefault((sid, name), {"datum": str(s.get("datum") or ""), "name": name,
@@ -186,13 +191,40 @@ def einschaetzungen(db: sqlite3.Connection, klasse: str, bogen: dict) -> list[di
     return out
 
 
+def pruefungen(db: sqlite3.Connection, bogen: dict, code_id: int | None = None, *,
+               code_ids: list[int] | None = None) -> dict[tuple[int, str], dict]:
+    """Neuestes Testergebnis {(code_id, geraet): {nr: {'n', 'ok0', 'ts', 'bestanden'}}} zu den Nummern des Bogens."""
+    test_von = {it["nr"]: it["test"] for it in bogen["items"] if it.get("test")}
+    if not test_von:
+        return {}
+    angaben = list(bogen["stunden_aliasse"])
+    sql = ("SELECT e.code_id, e.ts, e.set_id, e.data FROM events e JOIN codes c ON c.id = e.code_id"
+           f" WHERE e.type = 'test' AND c.revoked = 0 AND e.stunde IN ({','.join('?' * len(angaben))})")
+    filter_ids = code_ids if code_ids is not None else ([code_id] if code_id is not None else None)
+    if filter_ids is not None:
+        if not filter_ids:
+            return {}
+        sql += f" AND e.code_id IN ({','.join('?' * len(filter_ids))})"
+        angaben.extend(filter_ids)
+    out: dict[tuple[int, str], dict] = {}
+    for cid, ts, set_id, data_json in db.execute(sql + " ORDER BY e.ts, e.id", angaben):
+        data = _storage_diagnose(data_json)
+        werte = data.get("kompetenzen")
+        for nr, punkte in (werte.items() if isinstance(werte, dict) else ()):
+            if test_von.get(nr) == set_id:
+                out.setdefault((cid, data.get("geraet") or ""), {})[nr] = {
+                    "n": punkte[1], "ok0": punkte[0], "ts": ts, "bestanden": bestanden(*punkte)}
+    return out
+
+
 def ergebnisse_je_nr(db: sqlite3.Connection, manifest: dict | None, bogen: dict, code_ids: list[int]) -> dict:
     """{code_id: {nr: {'n', 'ok0'}}} aus den Aufgaben zu Übungen „Nr. …“ in der Stunde des Bogens."""
+    out: dict[int, dict] = {}
+    if not code_ids:
+        return out
     nr_von = {key: nr_stufe(meta.get("titel"))[0] for key, meta in manifest_index(manifest).items()
               if key[0] and meta["stunde"] == bogen["stunden_id"]}
-    out: dict[int, dict] = {}
-    if not nr_von or not code_ids:
-        return out
+    geprueft = {cid: erg for (cid, _), erg in pruefungen(db, bogen, code_ids=code_ids).items()}
     marks = ",".join("?" * len(code_ids))
     for cid, stunde, set_id, data_json in db.execute(
             f"SELECT code_id, stunde, set_id, data FROM events WHERE type = 'task' AND code_id IN ({marks})", code_ids):
@@ -209,6 +241,8 @@ def ergebnisse_je_nr(db: sqlite3.Connection, manifest: dict | None, bogen: dict,
         z["n"] += 1
         if (d.get("ok") is True or d.get("ok") == 1) and not d.get("hint"):
             z["ok0"] += 1
+    for cid, erg in geprueft.items():      # Der Test prüft genau diese Nummer und ersetzt die Übungswerte.
+        out.setdefault(cid, {}).update(erg)
     return out
 
 
@@ -232,11 +266,15 @@ def auswertung(db: sqlite3.Connection, klasse: str, manifest: dict | None, bogen
     teil = einschaetzungen(db, klasse, bogen)
     einzel = [t for t in teil if t["kind"] == "einzeln"]
     erg = ergebnisse_je_nr(db, manifest, bogen, [t["code_id"] for t in einzel])
+    klassencodes = {row[0] for row in db.execute("SELECT id FROM codes WHERE klasse = ?", (klasse,))}
+    geprueft = [e for (cid, _), e in pruefungen(db, bogen).items() if cid in klassencodes]
     zeilen = []
     for it in bogen["items"]:
         nr = it["nr"]
         z = {"nr": nr, "text": it["text"], "ok": 0, "ueben": 0, "offen": 0,
              "gruppe": {"ok": {"n": 0, "ok0": 0}, "ueben": {"n": 0, "ok0": 0}},
+             "geprueft": sum(1 for e in geprueft if nr in e),
+             "bestanden": sum(1 for e in geprueft if nr in e and e[nr]["bestanden"]),
              "ueberschaetzt": [], "unterschaetzt": [], "besser": 0, "schlechter": 0, "typ": sd_typ(bogen, nr)}
         for t in teil:
             w = t["werte"].get(nr)

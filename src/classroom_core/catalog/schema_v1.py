@@ -5,7 +5,7 @@ Schema 1 ist Import- und Kompatibilitätsformat (ADR 0001). Hier liegen:
 - Prüfung eines Manifests beim Veröffentlichen (`pruefe_manifest_v1`)
 - Stundenkennungen und Einsatzschlüssel (`stunden_id`, `einsatz_key` …)
 - Auflösung von Datei- und App-Verweisen im Webroot (`webroot_pfad`, `lernapp_pfad`, `kurs_pfad`)
-- Material-IDs für Lernapps und H5P-Kurse (`lernapp_id`, `h5p_id`)
+- Material-IDs für Lernapps, Kompetenztests und H5P-Kurse (`lernapp_id`, `test_id`, `h5p_id`)
 - Zeitsemantik von `due` (`parse_due`, Schulzeit)
 - App-Versionen und eingebettete App-Manifeste (`app_versionen`, `app_manifest`)
 
@@ -34,6 +34,7 @@ SCHULZEIT = ZoneInfo("Europe/Berlin")
 
 _APP_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/apps/([a-z0-9_]+)\.html")
 _KURS_PFAD_RE = re.compile(r"/(klasse-(?:katalog|\d{2}))/kurse/([a-z0-9][a-z0-9_-]{0,63})/?")
+_TEST_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/tests/([a-z0-9][a-z0-9-]{0,79})\.json")
 _MATERIALFELDER = ("name", "titel", "kind", "rolle", "gruppe", "zu", "pdf", "thumb", "url",
                    "app_titel", "app_thema", "subject", "topic_id", "subtopic", "titel_alt", "thema_alt")
 
@@ -128,6 +129,10 @@ def lernapp_id(datei: str) -> str:
     return f"lernapp:{datei}"
 
 
+def test_id(klasse: str, name: str) -> str:
+    return f"test:{klasse}:{name}"
+
+
 def h5p_id(slug: str) -> str:
     return f"h5p:{slug}"
 
@@ -157,6 +162,29 @@ def lernapp_pfad(pfad: str, klasse: str | None = None) -> tuple[str, str] | None
     if not treffer or not (treffer.group(1) or klasse):
         return None
     return treffer.group(2), f"/{treffer.group(1) or klasse}/apps/{treffer.group(2)}.html"
+
+
+def test_pfad(pfad: str, klasse: str | None = None) -> tuple[str, str, str] | None:
+    """(klasse, name, Webroot-Pfad) eines Kompetenztests `/klasse-…/tests/<name>.json`."""
+    treffer = _TEST_PFAD_RE.fullmatch(pfad or "")
+    if not treffer or not (treffer.group(1) or klasse):
+        return None
+    klasse = treffer.group(1) or klasse
+    return klasse, treffer.group(2), f"/{klasse}/tests/{treffer.group(2)}.json"
+
+
+def test_datei(klasse: str, name: str) -> str | None:
+    """Pfad der Testdatei relativ zum Webroot oder None bei ungültigen Angaben."""
+    test = test_pfad(f"/{klasse}/tests/{name}.json")
+    return test[2].lstrip("/") if test else None
+
+
+def ist_test_url(url) -> bool:
+    try:
+        teile = urlsplit(url or "")
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return not teile.netloc and test_pfad(teile.path, "klasse-00") is not None
 
 
 def kurs_pfad(pfad: str) -> tuple[str, str] | None:
@@ -229,12 +257,22 @@ def pruefe_manifest_v1(manifest, klasse: str, dateien: Container[str]) -> dict:
                 if key == "uebungen" and (not isinstance(item.get("set"), str) or not 1 <= len(item["set"]) <= 128
                                           or not item.get("url") or type(item.get("pflicht", False)) is not bool):
                     raise ValueError("Übung ohne gültiges Set, URL oder Pflichtangabe.")
+        tests = {u["set"] for u in stunde.get("uebungen", []) if ist_test_url(u["url"])}
         blaetter = {blatt["name"] for blatt in stunde.get("material", [])
                     if blatt.get("kind") == "worksheet" and not blatt.get("zu")}
         for bogen in stunde.get("material", []):
             for nummer in bogen.get("diagnose", []):
                 if "tipp" in nummer and (not isinstance(nummer["tipp"], str) or not 1 <= len(nummer["tipp"]) <= 500):
                     raise ValueError("Ungültiger Tipp im Selbstdiagnosebogen.")
+                if "beispiel" in nummer and (not isinstance(nummer["beispiel"], str)
+                                             or not 1 <= len(nummer["beispiel"]) <= 1000):
+                    raise ValueError("Ungültige Beispielaufgabe im Selbstdiagnosebogen.")
+                kompetenzen = nummer.get("kompetenzen", [])
+                if (not isinstance(kompetenzen, list) or len(kompetenzen) > 12
+                        or any(not isinstance(k, str) or not 1 <= len(k) <= 300 for k in kompetenzen)):
+                    raise ValueError("Ungültige Kompetenzen im Selbstdiagnosebogen.")
+                if "test" in nummer and (not isinstance(nummer["test"], str) or nummer["test"] not in tests):
+                    raise ValueError("Der Selbstdiagnosebogen verweist auf keinen Kompetenztest dieser Stunde.")
                 if "ziel" not in nummer:
                     continue
                 ziel = nummer["ziel"]
@@ -258,6 +296,9 @@ def app_versionen(manifest: dict, hashes: dict[str, str], klasse: str) -> None:
     for stunde in manifest.get("stunden", []) or []:
         for u in stunde.get("uebungen") or []:
             path = urlsplit(str(u.get("url") or "")).path
+            if test_pfad(path, klasse) and re.fullmatch(r"[a-f0-9]{64}", str(u.get("sha256") or "")):
+                u["v"] = u["sha256"][:16]      # Testdateien tragen ihren Hash bereits
+                continue
             if path.startswith(prefix) and path.endswith(".html"):
                 digest = hashes.get(path[len(prefix):])
                 if digest:

@@ -185,3 +185,29 @@ def test_nachrichtengroesse_begrenzt(host):
     antwort = client.post("/api/player/legacy", headers=auth,
                           json={"attempt_id": launch["attempt_id"], "messages": [gross]}).json()
     assert antwort == {"accepted": 0, "duplicate": 0, "rejected": 1}
+
+
+def test_attempt_bindet_query_und_embed(host):
+    client, settings, database, _, _, _ = host
+    auftrag, _ = create_auftrag(
+        database, settings, lehrer_id=1, titel="Query", modus="code",
+        positionen=[{"klasse": "klasse-05", "stunde": "s1", "set": "s1",
+                     "url": "apps/a1_test.html?kompetenzen=1&modus=blitz",
+                     "titel": "Test-App", "v": "7"}], expires="2099-12-31")
+    upsert_pseudonym(database, auftrag["id"], "Queryfuchs", "code")
+    token = make_token(settings, auftrag["id"], "Queryfuchs", token_ablauf(settings, auftrag["expires"]))
+    auth = {"Authorization": "Bearer " + token}
+
+    def status(href):
+        return client.post("/api/player/attempts", headers=auth, json={"pos": 0, "href": href}).status_code
+
+    assert status("/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz") == 200
+    assert status("/klasse-05/apps/a1_test.html?modus=blitz&embed=1&kompetenzen=1") == 200
+    for href in (
+            "/klasse-05/apps/a1_test.html?kompetenzen=2&modus=blitz",
+            "/klasse-05/apps/a1_test.html?modus=blitz",
+            "/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz&embed=0",
+            "/klasse-05/apps/a1_test.html?kompetenzen=1&kompetenzen=1&modus=blitz",
+            "/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz#cr=ticket",
+            "https://classroom.example.org/klasse-05/apps/a1_test.html?kompetenzen=1&modus=blitz"):
+        assert status(href) == 400, href

@@ -60,7 +60,7 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
     maxw = max([z["ueben"] for z in a["zeilen"]] + [1])
     parts.append("<div class='tablewrap'><table><tr><th>Nr.</th><th>Ich kann …</th><th>Übe ich noch</th>"
                  "<th>Kann ich</th><th>offen</th><th>Übungen: „Kann ich“</th><th>Übungen: „Übe ich“</th>"
-                 "<th>seit der 1. Einschätzung</th><th>auffällig</th><th></th></tr>")
+                 "<th>Test bestanden</th><th>seit der 1. Einschätzung</th><th>auffällig</th><th></th></tr>")
     for z in a["zeilen"]:
         auff = []
         if z["ueberschaetzt"]:
@@ -72,11 +72,14 @@ def diagnose_page(request: Request, app) -> HTMLResponse:
             f"<tr><td>{_e(z['nr'])}</td><td>{_e(z['text'])}</td>"
             f"<td>{_balken(z['ueben'], maxw, 8)} {z['ueben']}</td><td>{z['ok']}</td><td>{z['offen']}</td>"
             f"<td>{_quote_text(z['gruppe']['ok'])}</td><td>{_quote_text(z['gruppe']['ueben'])}</td>"
+            f"<td>{str(z['bestanden']) + ' von ' + str(z['geprueft']) if z['geprueft'] else '—'}</td>"
             f"<td>{_wechsel(z)}</td><td>{'<br>'.join(auff) or '—'}</td>"
             f"<td><a href='/lehrkraft/foerder?klasse={quote(klasse)}&amp;typ={quote(z['typ'])}'>Förderung</a></td></tr>")
     parts.append("</table></div>"
                  "<p class='hinweis'>„Übungen“: ohne Hilfe richtig gelöste Aufgaben zu Übungen dieser Nummer "
                  "(Titel „Nr. …“ in derselben Stunde), getrennt nach Einschätzung – nur Schülercodes. "
+                 "Liegt ein Kompetenztest zur Nummer vor, zählen stattdessen die Punkte des neuesten Versuchs. "
+                 "Bestanden: höchstens ein Fehler oder mindestens 80 % der Punkte. "
                  f"Überschätzt: „Kann ich“, aber weniger als die Hälfte ohne Hilfe richtig (ab {sd.MIN_AUFGABEN} Aufgaben).</p>")
     if a["codes"]:
         parts.append("<details class='kompakt'><summary>Je Schülercode</summary><div class='tablewrap'><table>"

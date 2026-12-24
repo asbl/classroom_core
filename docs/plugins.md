@@ -9,6 +9,20 @@ Kommunikation läuft über HTTPS von Server zu Server.
 - Oberfläche: `classroom_frontend/classroom_plugins.py`, Routen unter `/classroom/plugins`
 - DB: Tabelle `classroom_plugins` (Migration 6 in `classroom_core/db.py`)
 
+## Zwei Arten von Plugins
+
+- **Entfernte Dienste** sprechen `classroom.plugin/1` und werden im Marketplace installiert.
+  Darum geht es in diesem Dokument.
+- **Plugins im selben Prozess** ergänzen Seiten, Menüpunkte und Dienste des Frontends:
+  Kursplanung, Lernstand, Live-Spiele und das externe Paket `kurse`. Schnittstelle und
+  Schalter `OM_PLUGINS` beschreibt die README von `classroom_frontend`.
+
+Live-Spiele nutzen beides: Das Frontend-Plugin `live-spiele` liefert Beitritt und Raumstart,
+der Spiele-Dienst `lernspiele` ist ein entfernter Dienst. Tabellen, Rechte und Löschfristen
+liegen auch für Frontend-Plugins im Core, damit sie bei abgeschaltetem Plugin weiter gelten.
+Ausnahme ist `kurse`: Es legt seine Tabellen selbst an, sie hängen per Fremdschlüssel an
+Lerngruppe und Mitglied.
+
 ## Kompatible lokale Adapter
 
 Das Remote-Protokoll bleibt unverändert. Fachspezifische Integrationen liegen zusätzlich

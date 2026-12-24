@@ -1,0 +1,11 @@
+[
+ {"art": "zahl", "loesung": ["15096"], "richtig": ["15 096", "15.096", "15096"], "falsch": ["15,096", "", "abc", "1509"]},
+ {"art": "zahl", "loesung": ["1/8"], "richtig": ["1/8", "0,125", "2/16", "0.125"], "falsch": ["8", "-1/8", "1/0", "1/8/1"]},
+ {"art": "zahl", "loesung": ["−8"], "richtig": ["-8", "−8", "- 8"], "falsch": ["8", "--8"]},
+ {"art": "zahl", "loesung": ["300"], "einheit": "cm", "richtig": ["300", "300 cm"], "falsch": ["300 m", "3"]},
+ {"art": "menge", "loesung": ["-2; 2"], "richtig": ["2;-2", "±2", "2 und -2"], "falsch": ["2", "1.234"]},
+ {"art": "term", "loesung": ["3/4"], "richtig": ["3/4", "3 : 4"], "falsch": ["0,75", "6/8", "75/100"]},
+ {"art": "term", "loesung": ["x^{2} − 4x + 4"], "richtig": ["x²-4x+4", "x^2 − 4·x + 4", "X^2-4x+4"], "falsch": ["x²+4", "x²-4x-4"]},
+ {"art": "text", "loesung": ["Basis"], "richtig": ["basis", " Basis. "], "falsch": ["Exponent"]},
+ {"art": "code", "loesung": ["print('a')"], "richtig": ["print( \"a\" )"], "falsch": ["print(a)"]}
+]

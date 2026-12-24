@@ -25,6 +25,8 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
+from .antwortvergleich import _glatt, menge, richtig, zahlen
+
 SCHEMA = "classroom.test/1"
 PLAYER_TEST = "test"
 MAX_BYTES = 512 * 1024
@@ -325,84 +327,8 @@ def lade_test(data: bytes) -> Kompetenztest:
     return pruefe_test(raw)
 
 
-# ---------------------------------------------------------------- Antworten vergleichen
-
-_HOCH = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻ⁿ", "0123456789-n")
-_GANZ = r"[0-9]{1,30}"
-
-
-def _glatt(value: str) -> str:
-    value = re.sub(r"[\s   ]+", "", value)
-    return re.sub(r"[−–‐‑]", "-", value)
-
-
-def _eine_zahl(value: str) -> set[Fraction]:
-    vorzeichen = -1 if value.startswith("-") else 1
-    value = value.lstrip("+-") if value[:1] in ("+", "-") and value[1:2] not in ("+", "-") else value
-    if re.fullmatch(_GANZ, value):
-        return {vorzeichen * Fraction(int(value))}
-    out = set()
-    if re.fullmatch(r"[1-9][0-9]{0,2}(?:\.[0-9]{3})+(?:,[0-9]{1,30})?", value):      # 15.096
-        out.add(vorzeichen * Fraction(value.replace(".", "").replace(",", ".")))
-    if re.fullmatch(_GANZ + r"[.,][0-9]{1,30}", value):
-        out.add(vorzeichen * Fraction(value.replace(",", ".")))
-    return out
-
-
-def zahlen(value: str) -> set[Fraction]:
-    """Mögliche Zahlenwerte einer Eingabe: 15 096, 15.096, -0,5, 3/4. Leer, wenn keine Zahl."""
-    value = _glatt(value).removesuffix("%")
-    teile = value.split("/")
-    if len(teile) == 1:
-        return _eine_zahl(value)
-    if len(teile) != 2:
-        return set()
-    return {z / n for z in _eine_zahl(teile[0]) for n in _eine_zahl(teile[1]) if n}
-
-
-def menge(value: str) -> frozenset[Fraction] | None:
-    """Eindeutige Zahlenmenge; mehrdeutige Tausender-/Dezimalpunkte werden abgelehnt."""
-    out = set()
-    for teil in re.split(r";|\bund\b", value):
-        teil = _glatt(teil)
-        plusminus = teil.startswith("±")
-        werte = zahlen(teil.removeprefix("±"))
-        if len(werte) != 1:
-            return None
-        wert = next(iter(werte))
-        out |= {wert, -wert} if plusminus else {wert}
-    return frozenset(out)
-
-
-def _term(value: str) -> str:
-    """Schreibweisen eines Terms angleichen: 3⁶ = 3^6 = 3^(6), · = *, 8·x = 8x, 1,6 = 1.6."""
-    value = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁻ⁿ]+", lambda m: "^" + m[0].translate(_HOCH), _glatt(value)).lower()
-    value = value.replace("**", "^").translate(str.maketrans("·⋅×:,{}", "***/.()"))
-    value = re.sub(r"\^\((-?[0-9a-z]+)\)", r"^\1", value)
-    return re.sub(r"(?<=[0-9])\*(?=[a-z(])", "", value)
-
-
 def _richtig(feld: Feld, eingabe: str) -> bool:
-    if not eingabe.strip():
-        return False
-    if feld.art == "zahl":
-        text = _glatt(eingabe)
-        einheit = _glatt(feld.nach)
-        werte = zahlen(text.removesuffix(einheit) if einheit else text)
-        return any(werte & zahlen(x) for x in feld.loesung)
-    if feld.art == "menge":
-        wert = menge(eingabe)
-        return wert is not None and any(wert == menge(x) for x in feld.loesung)
-    if feld.art == "term":
-        return _term(eingabe) in {_term(x) for x in feld.loesung}
-    if feld.art == "code":
-        def gleich(x):
-            return re.sub(r"\s+", "", x).replace("'", '"')
-        return gleich(eingabe) in {gleich(x) for x in feld.loesung}
-
-    def wort(x):
-        return " ".join(x.split()).casefold().rstrip(".")
-    return wort(eingabe) in {wort(x) for x in feld.loesung}
+    return richtig(feld.art, feld.loesung, eingabe, feld.nach)
 
 
 # ---------------------------------------------------------------- Ausgabe und Auswertung
@@ -544,6 +470,29 @@ def auswerten(test: Kompetenztest, kennungen: Iterable[str] | None, seed: int, a
     kompetenzen = list(out.values())
     return {"kompetenzen": kompetenzen, "richtig": sum(k["richtig"] for k in kompetenzen),
             "gesamt": sum(k["gesamt"] for k in kompetenzen)}
+
+
+def spielaufgaben(test: Kompetenztest, seed: int) -> list[dict[str, Any]]:
+    """Gezogene Aufgaben samt Lösungen für einen Spieledienst, nur von Server zu Server weitergeben.
+
+    `ansicht` ist die Fassung für Lernende, alles andere bleibt bis zur Auflösung geheim. Aufgaben, die sich
+    nicht als ein gemeinsames Antwortbild zeigen lassen (Reihenfolge, mehrere richtige Optionen), entfallen."""
+    ansichten = {a["id"]: a for k in ausgabe(test, None, seed)["kompetenzen"] for a in k["aufgaben"]}
+    leer = {a["id"]: a for k in auswerten(test, None, seed, {})["kompetenzen"] for a in k["aufgaben"]}
+    out = []
+    for k, schluessel, a, folge in _fassung(test, None, seed):
+        if a.typ == "eingabe":
+            wertung = {"felder": [{"art": f.art, "nach": f.nach, "loesung": list(f.loesung)} for f in a.felder]}
+        elif a.typ == "auswahl" and not a.mehrere:
+            wertung = {"indizes": [next(p for p, i in enumerate(folge) if a.optionen[i].richtig)],
+                       "hinweise": [a.optionen[i].hinweis or "" for i in folge]}
+        elif a.typ == "zuordnung":
+            wertung = {"indizes": [a.kategorien.index(a.zeilen[i].loesung) for i in folge]}
+        else:
+            continue
+        out.append({"id": k.id, "titel": k.titel, "ansicht": ansichten[schluessel], "wertung": wertung,
+                    "loesung": leer[schluessel]["loesung"], "erklaerung": a.erklaerung or ""})
+    return out
 
 
 def neuer_seed() -> int:

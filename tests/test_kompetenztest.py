@@ -329,3 +329,29 @@ def test_ergebnisse_je_kompetenz_zaehlen_den_ersten_versuch_ab_drei_personen(tmp
     assert (leicht["kompetenz"], round(leicht["quote"], 2)) == ("leicht", .83)
     delete_auftrag(db, auftrag["id"])
     assert db.execute("SELECT COUNT(*) FROM kompetenztest_ergebnisse").fetchone() == (0,)
+
+
+def test_gemeinsame_antwortfaelle():
+    """Dieselben Fälle prüft der Spieledienst mit seiner Kopie von antwortvergleich.py."""
+    from pathlib import Path
+    from classroom_core.antwortvergleich import richtig
+    for fall in json.loads((Path(__file__).parent / "antwortfaelle.json").read_text(encoding="utf-8")):
+        for erwartet in ("richtig", "falsch"):
+            for eingabe in fall[erwartet]:
+                assert richtig(fall["art"], fall["loesung"], eingabe, fall.get("einheit", "")) == (erwartet == "richtig"), (fall, eingabe)
+
+
+def test_spielaufgaben_trennen_ansicht_und_loesung():
+    from classroom_core.kompetenztest import spielaufgaben
+    test = pruefe_test(TEST)
+    for seed in range(20):
+        aufgaben = spielaufgaben(test, seed)
+        assert [a["ansicht"]["typ"] for a in aufgaben] == ["eingabe", "auswahl", "zuordnung"]    # ohne Reihenfolge
+        rechnen, wahl, zuordnung = aufgaben
+        assert "GEHEIM" not in json.dumps([a["ansicht"] for a in aufgaben])
+        assert "loesung" not in json.dumps([a["ansicht"] for a in aufgaben])
+        assert rechnen["erklaerung"] == "GEHEIM1" and rechnen["wertung"]["felder"][1]["loesung"] == ["0"]
+        assert wahl["ansicht"]["optionen"][wahl["wertung"]["indizes"][0]] == "gut" and "GEHEIM2" in wahl["wertung"]["hinweise"]
+        assert [("x", "y")[i] for i in zuordnung["wertung"]["indizes"]] == ["x" if z == "a" else "y"
+                                                                         for z in zuordnung["ansicht"]["zeilen"]]
+        json.dumps(aufgaben)

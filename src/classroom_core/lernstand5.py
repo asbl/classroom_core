@@ -6,8 +6,9 @@ import re
 from typing import NamedTuple
 
 from .catalog.schema_v1 import SCHULZEIT
+from .cleanup import loeschdatum, loeschgrenze
 
-VERLAUF_TAGE = 90
+VERLAUF_TAGE = 90  # nur noch für den Import durch ältere Plugin-Stände, ohne Wirkung auf Fristen
 
 BEREICHE = (("Subtraktion", 4), ("Multiplikation", 4), ("Division", 4),
             ("Operationsverständnis", 14), ("Zahlverständnis", 14))
@@ -25,7 +26,6 @@ def stufen(punkte):
             "1" if zahl < 5 else "2a" if zahl < 8 else "2b" if zahl < 11 else "3")
 
 
-# Schülerdaten aus dem Lernstand bleiben höchstens für das laufende Schuljahr gespeichert.
 def schuljahresbeginn(heute):
     """1. August des Schuljahres, in dem `heute` liegt (ISO-Datum)."""
     tag = date.fromisoformat(heute)
@@ -33,14 +33,13 @@ def schuljahresbeginn(heute):
 
 
 def verlauf_bis(ende):
-    """Ende des Einzelverlaufs: VERLAUF_TAGE nach Auftragsende, höchstens bis zum 31. Juli."""
-    ende = date.fromisoformat(ende)
-    return min(ende + timedelta(days=VERLAUF_TAGE), date(ende.year + (ende.month >= 8), 7, 31)).isoformat()
+    """Der Einzelverlauf bleibt so lange wie alle anderen Ergebnisse."""
+    return loeschdatum(ende)
 
 
 def schuljahr_bereinigen(db, heute):
-    """Löscht Erhebungen früherer Schuljahre; Verlauf, Tageswerte und Vergleiche hängen daran."""
-    return db.execute("DELETE FROM classroom_lernstand5 WHERE datum < ?", (schuljahresbeginn(heute),)).rowcount
+    """Löscht Erhebungen nach Ablauf der Aufbewahrung; Verlauf, Tageswerte und Vergleiche hängen daran."""
+    return db.execute("DELETE FROM classroom_lernstand5 WHERE datum < ?", (loeschgrenze(heute),)).rowcount
 
 
 def schema(db):
@@ -162,9 +161,8 @@ class Foerderdaten(NamedTuple):
 def foerderdaten(db, heute, *, gruppe=None, mitglied=None, abgelaufen=False):
     """Dokumentierte Runden seit Vergabe, unabhängig vom aktuellen Status."""
     if abgelaufen:
-        bedingung = """w.auftrag IS NOT NULL AND l.erhebung IS NOT NULL AND a.expires<?
-                       AND date(a.expires, ?) >= ?"""
-        params = (heute, f"+{VERLAUF_TAGE} days", heute)
+        bedingung = "w.auftrag IS NOT NULL AND l.erhebung IS NOT NULL AND a.expires<?"
+        params = (heute,)
     else:
         bedingung = "g.gruppe=? AND a.expires>=? AND (? IS NULL OR m.id=?)"
         params = (gruppe, heute, mitglied, mitglied)
@@ -228,7 +226,8 @@ def rundenstand(bereiche, runden):
 def foerderverlauf_sichern(db, heute):
     """In der Transaktion der automatischen Auftragslöschung aufrufen."""
     db.execute("DELETE FROM classroom_lernstand5_verlauf WHERE bis < ?", (heute,))
-    for row in foerderdaten(db, heute, abgelaufen=True):
+    rows = foerderdaten(db, heute, abgelaufen=True)
+    for row in rows:
         uebungen, tage = rundenstand(json.loads(row.bereiche), json.loads(row.runden))
         eintrag = db.execute("""INSERT INTO classroom_lernstand5_verlauf
             (erhebung,vergabe,ende,bis,erledigt,uebungen) VALUES(?,?,?,?,?,?)""",
@@ -240,3 +239,5 @@ def foerderverlauf_sichern(db, heute):
         if row.auswahl is not None:
             db.execute("""UPDATE classroom_lernstand5_nachtest SET auftrag=NULL,verlauf=?
                           WHERE auftrag=? AND mitglied=?""", (eintrag.lastrowid, row.auftrag, row.person))
+    # Der Auftrag bleibt nach seinem Ende bestehen: jeden nur einmal in den Verlauf übertragen.
+    db.executemany("DELETE FROM classroom_lernstand5_aufbewahrung WHERE auftrag=?", {(row.auftrag,) for row in rows})

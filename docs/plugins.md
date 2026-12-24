@@ -56,13 +56,23 @@ bleiben im Core.
   "description": "Freitext, max. 500 Zeichen",
   "api_base": "https://plugin.example.org/plugin/api/v1",
   "join_url": "https://plugin.example.org/",
-  "capabilities": ["status", "overview"]
+  "capabilities": ["status", "overview"],
+  "repository": "https://github.com/beispiel/dungeonmaster"
 }
 ```
 
 `id` ist `[a-z0-9-]` (max. 64), `capabilities` eine Teilmenge von `status`, `overview`,
 `launch`. **Manifest, `api_base` und `join_url` müssen dieselbe Herkunft haben**
 (Scheme + Host + Port) — ein Manifest kann so nicht auf fremde Ziele zeigen.
+
+`repository` ist optional und dient nur der Anzeige (HTTPS, ohne Zugangsdaten). Unbekannte
+Manifestfelder lehnt der Classroom ab: Ein Plugin darf das Feld erst liefern, wenn alle
+Classroom-Server, die es verbinden, diese Version erreicht haben. **Manifest neu einlesen**
+übernimmt Änderungen ohne neues Token.
+
+Fachfelder in Status und Übersicht prüft und zeigt nur der Adapter zur passenden `id`
+(derzeit `dungeonmaster`). Andere Plugins dürfen beliebige Zusatzfelder liefern; eine
+Kartenübersicht bietet der Classroom nur an, wenn es für die `id` einen Adapter gibt.
 
 ### API (mit `Authorization: Bearer <token>`)
 

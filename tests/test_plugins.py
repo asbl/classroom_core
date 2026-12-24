@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from classroom_core import db, instances
 from classroom_core.config import Settings
+from classroom_core import plugins
 from classroom_core.plugins import (
     Launch,
     Manifest,
@@ -162,7 +163,8 @@ def test_manifest_und_status_laden():
     s_url = "https://plugin.example.org/plugin/api/v1/status"
     status_roh = {"protocol": "classroom.plugin/1", "ok": True, "name": "DM", "version": "1.0.0",
                   "cards": {"total": 32, "started": 13, "finished": 5}}
-    s = status_laden("https://plugin.example.org/plugin/api/v1", "tok", resolver=OEFFENTLICH,
+    s = status_laden("https://plugin.example.org/plugin/api/v1", "tok", plugin_id="dungeonmaster",
+                     resolver=OEFFENTLICH,
                      transport=_transport({(GET, s_url): (200, status_roh)}))
     assert s.cards.started == 13 and s.cards.finished == 5
     # Status ohne cards, dafür mit plugin-eigenen Zusatzfeldern (extra="allow").
@@ -170,7 +172,7 @@ def test_manifest_und_status_laden():
                       transport=_transport({(GET, s_url): (200, {
                           "protocol": "classroom.plugin/1", "ok": True, "name": "Spiele",
                           "version": "4.0", "raeume": {"reserviert": 3}})}))
-    assert s2.cards is None and s2.model_extra["raeume"] == {"reserviert": 3}
+    assert s2.model_extra == {"raeume": {"reserviert": 3}}
     with pytest.raises(PluginFehler):
         status_laden("https://plugin.example.org/plugin/api/v1", "tok", resolver=OEFFENTLICH,
                      transport=_transport({(GET, s_url): (200, {"ok": True})}))  # protocol fehlt
@@ -340,3 +342,14 @@ def test_plugin_directory_url_validierung(umgebung, monkeypatch):
             Settings.from_env()
     monkeypatch.setenv("OM_PLUGIN_DIRECTORY_URL", "http://localhost:8099/plugins.json")
     assert Settings.from_env().plugin_directory_url == "http://localhost:8099/plugins.json"
+
+
+def test_manifest_repository_nur_https():
+    basis = json.loads(json.dumps(_manifest()))
+    assert plugins.Manifest.model_validate(basis).repository == ""
+    basis["repository"] = "https://github.com/beispiel/plugin"
+    assert plugins.Manifest.model_validate(basis).repository == basis["repository"]
+    for falsch in ("http://example.org/x", "javascript:alert(1)", "https://a:b@example.org/x",
+                   "https://example.org/a b"):
+        with pytest.raises(ValueError):
+            plugins.Manifest.model_validate({**basis, "repository": falsch})

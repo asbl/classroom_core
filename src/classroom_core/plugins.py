@@ -37,7 +37,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from cryptography.fernet import InvalidToken
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .codes import open_code, seal_code
 
@@ -67,19 +67,24 @@ class Manifest(Payload):
     # strict=False: JSON liefert Listen, das Modell soll sie als frozenset annehmen.
     capabilities: frozenset[Literal["status", "overview", "launch"]] = Field(
         default=frozenset({"status"}), strict=False)
+    # Nur zur Anzeige: Der Classroom ruft diese Adresse nie selbst auf.
+    repository: str = Field(default="", max_length=300)
 
-
-class ZusatzWerte(Payload):
-    """Generisches Zusatzobjekt; Bedeutung und Pflichtfelder liegen im Adapter."""
-
-    model_config = ConfigDict(extra="allow", frozen=True, strict=True, allow_inf_nan=False)
+    @field_validator("repository")
+    @classmethod
+    def _nur_https(cls, wert: str) -> str:
+        teil = urlsplit(wert)
+        if wert and (teil.scheme != "https" or not teil.hostname or teil.username or teil.password
+                     or any(c.isspace() or not c.isprintable() for c in wert)):
+            raise ValueError("repository muss eine https-Adresse ohne Zugangsdaten sein.")
+        return wert
 
 
 class Status(Payload):
     """Antwort von GET <api_base>/status (Bearer-Token).
 
-    `cards` bleibt als kompatibles Zusatzobjekt mit Attributzugriff erhalten.
-    Seine fachliche Validierung ist nicht Teil des allgemeinen Marketplace.
+    Weitere Felder sind plugin-eigen. Ihre fachliche Prüfung liegt im Adapter des
+    jeweiligen Plugins, nicht im allgemeinen Marketplace.
     """
 
     model_config = ConfigDict(extra="allow", frozen=True, strict=True, allow_inf_nan=False)
@@ -88,7 +93,6 @@ class Status(Payload):
     ok: Literal[True]
     name: str = Field(min_length=1, max_length=120)
     version: str = Field(min_length=1, max_length=40)
-    cards: ZusatzWerte | None = None
 
 
 class Overview(Payload):
@@ -251,14 +255,19 @@ def manifest_laden(manifest_url: str, *, allow_private: bool = False, transport=
         raise PluginFehler("Manifest entspricht nicht dem Protokoll " + PROTOCOL) from None
 
 
-def status_laden(api_base: str, token: str, *, allow_private: bool = False, transport=None,
-                 resolver=None) -> Status:
-    """Lädt und validiert den Live-Status einer installierten Plugin-Instanz."""
+def status_laden(api_base: str, token: str, *, plugin_id: str = "", allow_private: bool = False,
+                 transport=None, resolver=None) -> Status:
+    """Lädt und validiert den Live-Status einer installierten Plugin-Instanz.
+
+    Fachfelder prüft nur der Adapter, der zur Kennung des Plugins gehört.
+    """
     roh = hole_json(api_base.rstrip("/") + "/status", token=token,
                     allow_private=allow_private, transport=transport, resolver=resolver)
-    from .plugin_adapters.dungeonmaster import validate_status
+    pruefen = Status.model_validate
+    if plugin_id == "dungeonmaster":
+        from .plugin_adapters.dungeonmaster import validate_status as pruefen
     try:
-        return validate_status(roh)
+        return pruefen(roh)
     except ValueError:
         raise PluginFehler("Status entspricht nicht dem Protokoll " + PROTOCOL) from None
 
@@ -327,24 +336,38 @@ def installieren(db, settings, manifest: Manifest, manifest_url: str, token: str
         db.execute(
             "INSERT INTO classroom_plugins"
             " (plugin_id, name, version, manifest_url, api_base, join_url, capabilities,"
-            " token_enc, lehrer_id, created)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " token_enc, lehrer_id, created, repository)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(plugin_id) DO UPDATE SET name=excluded.name, version=excluded.version,"
             " manifest_url=excluded.manifest_url, api_base=excluded.api_base,"
             " join_url=excluded.join_url, capabilities=excluded.capabilities,"
-            " token_enc=excluded.token_enc, lehrer_id=excluded.lehrer_id",
+            " token_enc=excluded.token_enc, lehrer_id=excluded.lehrer_id,"
+            " repository=excluded.repository",
             (manifest.id, manifest.name, manifest.version, manifest_url,
              manifest.api_base.rstrip("/"), manifest.join_url, capabilities,
-             seal_code(token, settings.seal_key), lehrer_id, _jetzt()))
+             seal_code(token, settings.seal_key), lehrer_id, _jetzt(), manifest.repository))
+
+
+def manifest_aktualisieren(db, manifest: Manifest) -> bool:
+    """Übernimmt ein neu gelesenes Manifest; Token und Installationsdaten bleiben."""
+    with db:
+        cursor = db.execute(
+            "UPDATE classroom_plugins SET name=?, version=?, api_base=?, join_url=?,"
+            " capabilities=?, repository=? WHERE plugin_id=?",
+            (manifest.name, manifest.version, manifest.api_base.rstrip("/"), manifest.join_url,
+             json.dumps(sorted(manifest.capabilities)), manifest.repository, manifest.id))
+    return cursor.rowcount > 0
 
 
 def _lesen(row) -> dict:
     return {"id": row[0], "name": row[1], "version": row[2], "manifest_url": row[3],
             "api_base": row[4], "join_url": row[5],
-            "capabilities": frozenset(json.loads(row[6] or "[]")), "created": row[7]}
+            "capabilities": frozenset(json.loads(row[6] or "[]")), "created": row[7],
+            "repository": row[8]}
 
 
-_SPALTEN = ("plugin_id, name, version, manifest_url, api_base, join_url, capabilities, created")
+_SPALTEN = ("plugin_id, name, version, manifest_url, api_base, join_url, capabilities, created,"
+            " repository")
 
 
 def laden(db) -> list[dict]:

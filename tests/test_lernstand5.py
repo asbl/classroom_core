@@ -137,10 +137,17 @@ def test_schuljahresgrenzen():
     assert schuljahresbeginn("2026-07-31") == "2025-08-01"
     assert schuljahresbeginn("2026-08-01") == "2026-08-01"
     assert schuljahresbeginn("2027-03-01") == "2026-08-01"
-    assert verlauf_bis("2026-12-01") == "2027-03-01"
-    assert verlauf_bis("2027-07-01") == "2027-07-31"
-    assert verlauf_bis("2027-07-31") == "2027-07-31"
-    assert verlauf_bis("2027-08-01") == "2027-10-30"
+    assert verlauf_bis("2026-12-01") == "2028-08-30"
+    assert verlauf_bis("2027-07-31") == "2028-08-30"
+    assert verlauf_bis("2027-08-01") == "2029-08-30"
+
+
+def test_aufbewahrung_bis_30_tage_nach_folgendem_schuljahr():
+    from classroom_core.cleanup import loeschdatum, loeschgrenze
+    for datum in ("2026-08-01", "2027-07-31"):
+        assert loeschdatum(datum) == "2028-08-30"
+    assert loeschgrenze("2028-08-30") <= "2026-08-01"
+    assert loeschgrenze("2028-08-31") > "2027-07-31"
 
 
 def test_cleanup_loescht_erhebungen_frueherer_schuljahre(tmp_path):
@@ -160,9 +167,9 @@ def test_cleanup_loescht_erhebungen_frueherer_schuljahre(tmp_path):
             SELECT id,datum,datum,'2099-01-01',0,'[]' FROM classroom_lernstand5""")
         conn.commit()
 
-        cleanup_expired(conn, "2027-07-31")
+        cleanup_expired(conn, "2028-08-30")
         assert conn.execute("SELECT count(*) FROM classroom_lernstand5").fetchone() == (2,)
-        cleanup_expired(conn, "2027-08-01")
+        cleanup_expired(conn, "2028-08-31")
         assert not conn.execute("SELECT * FROM classroom_lernstand5").fetchall()
         assert not conn.execute("SELECT * FROM classroom_lernstand5_verlauf").fetchall()
         # Gruppe und Kürzel bleiben für das neue Schuljahr bestehen.

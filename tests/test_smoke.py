@@ -92,7 +92,7 @@ def test_lern_app(tmp_path, monkeypatch, env, product):
         assert client.put('/api/userstorage', headers={'X-Code': klasse},
                           json={'key': 'done', 'value': {}}).status_code == 403
         other = codes.create_code(app.state.db, klasse='klasse-06', lerngruppe='6a',
-                                  pepper=settings.code_pepper, expires='2099-02-01',
+                                  pepper=settings.code_pepper, expires='2103-02-01',
                                   kind='einzeln', seal_key=settings.seal_key)
         assert client.get('/api/userstorage', headers={'X-Code': other}).json() == {'items': {}}
         event = {'id': 'first', 'v': 1, 'ts': 1, 'type': 'task', 'data': {'ok': True}}
@@ -108,7 +108,7 @@ def test_lern_app(tmp_path, monkeypatch, env, product):
         for path in ('/lehrkraft/', '/lehrkraft/export.json', '/lehrkraft/export.csv'):
             assert client.get(path, headers=token, follow_redirects=False).status_code == 200
         assert client.get('/lehrkraft/codes', headers=token, follow_redirects=False).status_code == 303
-        assert cleanup.cleanup_expired(app.state.db, '2099-01-02')['deleted_codes'] == 2
+        assert cleanup.cleanup_expired(app.state.db, '2101-01-02')['deleted_codes'] == 2
         assert client.get('/api/userstorage', headers=headers).status_code == 401
         assert client.get('/api/userstorage', headers={'X-Code': other}).status_code == 200
         assert app.state.db.execute('SELECT count(*) FROM events').fetchone() == (0,)

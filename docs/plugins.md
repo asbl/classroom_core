@@ -23,10 +23,10 @@ liegen auch für Frontend-Plugins im Core, damit sie bei abgeschaltetem Plugin w
 Ausnahme ist `kurse`: Es legt seine Tabellen selbst an, sie hängen per Fremdschlüssel an
 Lerngruppe und Mitglied.
 
-## Kompatible lokale Adapter
+## Lokale Adapter und Entry Points
 
-Das Remote-Protokoll bleibt unverändert. Fachspezifische Integrationen liegen zusätzlich
-hinter versionierten lokalen Verträgen in `classroom_core/plugin_adapters/` und
+Das Remote-Protokoll bleibt unverändert. Generische Integrationen liegen hinter
+versionierten lokalen Verträgen in `classroom_core/plugin_adapters/` und
 `classroom_frontend/plugin_adapters/`:
 
 - `player/`: Legacy-Lernapps und H5P/xAPI hinter der Player-Registry.
@@ -35,11 +35,14 @@ hinter versionierten lokalen Verträgen in `classroom_core/plugin_adapters/` und
 - `lti/`: Moodle-Routen im Core sowie NRPS, Deep Linking und LTI-Beitritt im Frontend.
 - `statistics/`: lesender Export `classroom.statistics/1` mit Vertragsheader und
   Datenschutzvalidierung; Trendaggregation bleibt im separaten `om-statistik`.
-- `dungeonmaster.py` und `live_spiele.py`: fachliche Karten-, Status- und Spiellogik.
+- Remote-Fachadapter lädt `classroom_core/plugins.py` über die Entry-Point-Gruppe
+  `classroom.plugin_adapters`. Der Dungeonmaster-Adapter liegt im Paket
+  `dungeonmaster-classroom` im Repository `dungeonmaster`.
+- Legacy-Broker und Marketplace-Launch der Live-Spiele liegen im Paket
+  `classroom-live-spiele`; der zugehörige Dienst liegt in `spiele-fernsteuerung`.
 
-Die bisherigen Modulnamen und `register_lti` bleiben als Kompatibilitätswrapper beziehungsweise
-Aliase erhalten. Identität, Rechte, Katalog/Releases, Eventvalidierung, Dedup und Speicherung
-bleiben im Core.
+Die übrigen Kompatibilitätswrapper und `register_lti` bleiben als Aliase erhalten.
+Identität, Rechte, Katalog/Releases, Eventvalidierung, Dedup und Speicherung bleiben im Core.
 
 ## Protokoll `classroom.plugin/1`
 
@@ -70,9 +73,10 @@ Manifestfelder lehnt der Classroom ab: Ein Plugin darf das Feld erst liefern, we
 Classroom-Server, die es verbinden, diese Version erreicht haben. **Manifest neu einlesen**
 übernimmt Änderungen ohne neues Token.
 
-Fachfelder in Status und Übersicht prüft und zeigt nur der Adapter zur passenden `id`
-(derzeit `dungeonmaster`). Andere Plugins dürfen beliebige Zusatzfelder liefern; eine
-Kartenübersicht bietet der Classroom nur an, wenn es für die `id` einen Adapter gibt.
+Fachfelder in Status und Übersicht prüft und zeigt nur der über `classroom.plugin_adapters`
+geladene Adapter zur passenden `id` (derzeit `dungeonmaster`). Andere Plugins dürfen beliebige
+Zusatzfelder liefern; eine Kartenübersicht bietet der Classroom nur an, wenn es für die `id`
+einen Adapter gibt.
 
 ### API (mit `Authorization: Bearer <token>`)
 
@@ -160,7 +164,7 @@ Das Token liegt auf Plugin-Seite in einer Umgebungsvariable (beim Dungeonmaster:
   (Manifest, Status, Overview, Token-Prüfung), Routen in `app.py`; Selbsttest
   `test_plugin.py`.
 - **Live-Spiele** (Launch-Plugin): `plugin.py` in
-  `unterricht/mathematik/klasse-05/spiele-fernsteuerung/` (Manifest, Status mit
+  `spiele-fernsteuerung/mathematik/klasse-05/spiele-fernsteuerung/` (Manifest, Status mit
   plugin-eigenen Feldern, Launch mit Single-Use-Tickets, Bereitschaftsseite),
   Routen in `server.py` (`FERN_PLUGIN_TOKEN`, `FERN_PLUGIN_BASE_URL`,
   `FERN_PLUGIN_NAME`); Selbsttest `test_plugin.py` dort.

@@ -3,7 +3,7 @@
 import pytest
 
 from classroom_core import plugins
-from classroom_core.plugin_adapters.dungeonmaster import validate_overview
+from dungeonmaster_classroom.adapter import KartenZaehlung, validate_overview
 
 
 def test_generische_uebersicht_laesst_plugin_felder_zu(monkeypatch):
@@ -280,7 +280,7 @@ def test_dungeonmaster_statusvalidierung_bleibt_kompatibel(monkeypatch):
     roh["cards"]["total"] = 32
     roh["cards"]["started"] = 13
     status = plugins.status_laden("https://plugin.example.org/api", "token", plugin_id="dungeonmaster")
-    assert isinstance(status.cards, plugins.KartenZaehlung)
+    assert isinstance(status.cards, KartenZaehlung)
     assert status.cards.started == 13
 
 

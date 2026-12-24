@@ -275,11 +275,11 @@ def test_dungeonmaster_statusvalidierung_bleibt_kompatibel(monkeypatch):
     }
     monkeypatch.setattr(plugins, "hole_json", lambda *args, **kwargs: roh)
     with pytest.raises(plugins.PluginFehler):
-        plugins.status_laden("https://plugin.example.org/api", "token")
+        plugins.status_laden("https://plugin.example.org/api", "token", plugin_id="dungeonmaster")
 
     roh["cards"]["total"] = 32
     roh["cards"]["started"] = 13
-    status = plugins.status_laden("https://plugin.example.org/api", "token")
+    status = plugins.status_laden("https://plugin.example.org/api", "token", plugin_id="dungeonmaster")
     assert isinstance(status.cards, plugins.KartenZaehlung)
     assert status.cards.started == 13
 
@@ -289,3 +289,11 @@ def test_lti_wrapper_erhaelt_bisherige_modulattribute():
     from classroom_core.codes import code_for_lti
 
     assert wrapper.code_for_lti is code_for_lti
+
+
+@pytest.mark.parametrize("cards", [{"offen": 3}, 7, ["a"]])
+def test_fremde_plugins_werden_nicht_als_dungeonmaster_geprueft(monkeypatch, cards):
+    roh = {"protocol": "classroom.plugin/1", "ok": True, "name": "Anderes", "version": "1", "cards": cards}
+    monkeypatch.setattr(plugins, "hole_json", lambda *args, **kwargs: roh)
+    status = plugins.status_laden("https://plugin.example.org/api", "token", plugin_id="anderes")
+    assert status.model_extra["cards"] == cards

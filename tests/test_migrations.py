@@ -98,7 +98,8 @@ def test_plugin_upgrade_auf_kopie_mit_bestandsdaten(tmp_path, monkeypatch):
             vorher = alt.execute("SELECT * FROM classroom_plugins").fetchall()
 
     with closing(db.connect(path)) as neu:
-        assert neu.execute("SELECT * FROM classroom_plugins").fetchall() == vorher
+        # Migration 23 ergänzt nur die leere Repository-Spalte.
+        assert neu.execute("SELECT * FROM classroom_plugins").fetchall() == [(*z, "") for z in vorher]
         neu.execute("DELETE FROM classroom_lehrer WHERE id=42")
         neu.commit()
     with closing(db.connect(path)) as neu:

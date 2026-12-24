@@ -8,6 +8,8 @@ from typing import NamedTuple
 from .catalog.schema_v1 import SCHULZEIT
 from .cleanup import loeschdatum, loeschgrenze
 
+VERLAUF_TAGE = 90  # nur noch für den Import durch ältere Plugin-Stände, ohne Wirkung auf Fristen
+
 BEREICHE = (("Subtraktion", 4), ("Multiplikation", 4), ("Division", 4),
             ("Operationsverständnis", 14), ("Zahlverständnis", 14))
 

@@ -33,6 +33,8 @@ import re
 import socket
 import ssl
 from datetime import datetime, timezone
+from functools import lru_cache
+from importlib.metadata import entry_points
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -42,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .codes import open_code, seal_code
 
 PROTOCOL = "classroom.plugin/1"
+ADAPTER_GRUPPE = "classroom.plugin_adapters"
 MAX_ANTWORT_BYTES = 64 * 1024
 STANDARD_TIMEOUT = 5.0
 
@@ -255,6 +258,17 @@ def manifest_laden(manifest_url: str, *, allow_private: bool = False, transport=
         raise PluginFehler("Manifest entspricht nicht dem Protokoll " + PROTOCOL) from None
 
 
+@lru_cache(maxsize=64)
+def adapter(plugin_id: str):
+    """Lädt nur den fachlichen Entry Point zur angefragten Plugin-ID, ohne harten Import."""
+    if not plugin_id:
+        return None
+    for eintrag in entry_points(group=ADAPTER_GRUPPE):
+        if eintrag.name == plugin_id:
+            return eintrag.load()
+    return None
+
+
 def status_laden(api_base: str, token: str, *, plugin_id: str = "", allow_private: bool = False,
                  transport=None, resolver=None) -> Status:
     """Lädt und validiert den Live-Status einer installierten Plugin-Instanz.
@@ -263,9 +277,7 @@ def status_laden(api_base: str, token: str, *, plugin_id: str = "", allow_privat
     """
     roh = hole_json(api_base.rstrip("/") + "/status", token=token,
                     allow_private=allow_private, transport=transport, resolver=resolver)
-    pruefen = Status.model_validate
-    if plugin_id == "dungeonmaster":
-        from .plugin_adapters.dungeonmaster import validate_status as pruefen
+    pruefen = getattr(adapter(plugin_id), "validate_status", Status.model_validate)
     try:
         return pruefen(roh)
     except ValueError:
@@ -283,14 +295,20 @@ def rohe_uebersicht_laden(api_base: str, token: str, *, allow_private: bool = Fa
         raise PluginFehler("Ungültige Übersicht.") from None
 
 
-def uebersicht_laden(api_base: str, token: str, *, allow_private: bool = False,
-                     transport=None, resolver=None) -> "Kartenuebersicht":
-    """Kompatibilitätswrapper für die bisherige Dungeonmaster-Übersicht."""
+def uebersicht_laden(api_base: str, token: str, *, plugin_id: str = "dungeonmaster",
+                     allow_private: bool = False, transport=None, resolver=None) -> Overview:
+    """Lädt eine Übersicht und lässt sie nur vom Adapter der Plugin-ID fachlich prüfen.
+
+    Der Default erhält den früheren Dungeonmaster-Kompatibilitätswrapper; neue Aufrufer
+    sollen die Kennung ihrer Instanz ausdrücklich übergeben.
+    """
     daten = rohe_uebersicht_laden(api_base, token, allow_private=allow_private,
                                   transport=transport, resolver=resolver)
-    from .plugin_adapters.dungeonmaster import validate_overview
+    pruefen = getattr(adapter(plugin_id), "validate_overview", None)
+    if pruefen is None:
+        return daten
     try:
-        return validate_overview(daten.model_dump())
+        return pruefen(daten.model_dump())
     except ValueError as exc:
         raise PluginFehler(str(exc)) from None
 
@@ -399,11 +417,3 @@ def token_fuer(db, settings, plugin_id: str) -> str:
         return open_code(row[0], settings.seal_key)
     except InvalidToken:
         raise PluginFehler("Plugin-Zugangsdaten nicht lesbar.") from None
-
-
-def __getattr__(name: str):
-    """Hält die früheren Dungeonmaster-Importe als Kompatibilitätsschicht bereit."""
-    if name in {"KartenZaehlung", "Kartenstand", "Kartenuebersicht"}:
-        from .plugin_adapters import dungeonmaster
-        return getattr(dungeonmaster, name)
-    raise AttributeError(name)

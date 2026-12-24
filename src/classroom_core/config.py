@@ -132,10 +132,6 @@ class Settings:
     # API-Basisadressen der Peer-Dienste (andere Instanzen/Clones), OM_PEER_APIS="name=url,…".
     peer_apis: dict = field(default_factory=dict)
     product: str = 'legacy'
-    # Optionale Live-Spiele-Anbindung; leer bedeutet: Broker deaktiviert.
-    spiele_fern_url: str = ""
-    spiele_fern_code: str = ""
-    spiele_fern_admin: str = ""
     # Plugin-Marketplace (classroom.plugin/1): optionale Verzeichnis-URL mit verfügbaren
     # Plugins (JSON-Liste) und Entwicklerschalter für private Adressen/HTTP (nur Tests).
     plugin_directory_url: str = ""
@@ -197,23 +193,6 @@ class Settings:
                         or any(not re.fullmatch(r"klasse-[0-9]{2}", name) for name in classes)):
             raise RuntimeError("OM_CATALOG_RELEASE_CLASSES benötigt eindeutige Klassen auf Classroom")
         default_url = DEFAULT_BASE_URL
-        spiele_fern_url = _env('OM_SPIELE_FERN_URL').rstrip('/')
-        spiele_fern_code = _env('OM_SPIELE_FERN_CODE')
-        spiele_fern_admin = _env('OM_SPIELE_FERN_ADMIN')
-        if any((spiele_fern_url, spiele_fern_code, spiele_fern_admin)) and not all(
-                (spiele_fern_url, spiele_fern_code, spiele_fern_admin)):
-            raise RuntimeError('OM_SPIELE_FERN_URL, OM_SPIELE_FERN_CODE und OM_SPIELE_FERN_ADMIN gemeinsam setzen')
-        if spiele_fern_code and not re.fullmatch(r'[0-9]{4}', spiele_fern_code):
-            raise RuntimeError('OM_SPIELE_FERN_CODE muss vierstellig sein')
-        if spiele_fern_admin and len(spiele_fern_admin) < 32:
-            raise RuntimeError('OM_SPIELE_FERN_ADMIN muss mindestens 32 Zeichen lang sein')
-        if spiele_fern_url:
-            ziel = urlsplit(spiele_fern_url)
-            if (ziel.scheme not in ('http', 'https') or not ziel.hostname or ziel.query or ziel.fragment
-                    or ziel.username or ziel.password):
-                raise RuntimeError('OM_SPIELE_FERN_URL ist ungültig')
-            if ziel.scheme == 'http' and ziel.hostname not in ('127.0.0.1', 'localhost', '::1'):
-                raise RuntimeError('HTTP für OM_SPIELE_FERN_URL ist nur auf Loopback erlaubt')
         plugin_directory_url = _env("OM_PLUGIN_DIRECTORY_URL").rstrip("/")
         if plugin_directory_url:
             ziel = urlsplit(plugin_directory_url)
@@ -240,9 +219,6 @@ class Settings:
             lti_platforms=lti_platforms,
             teacher_api_token=_env("TEACHER_API_TOKEN"),
             peer_apis=parse_peer_apis(_env("OM_PEER_APIS")),
-            spiele_fern_url=spiele_fern_url,
-            spiele_fern_code=spiele_fern_code,
-            spiele_fern_admin=spiele_fern_admin,
             plugin_directory_url=plugin_directory_url,
             plugin_allow_private=_env("OM_PLUGIN_ALLOW_PRIVATE") == "1",
         )

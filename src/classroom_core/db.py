@@ -632,10 +632,11 @@ def _migrate(db: sqlite3.Connection) -> None:
 def _ergaenzen(db: sqlite3.Connection) -> None:
     """Rein zusätzliche Tabellen ohne neue Schema-Nummer: Der vorige Stand öffnet die Datenbank weiter,
     und die Nummernfolge bleibt für die noch nicht veröffentlichten Migrationen frei."""
-    from . import bereichskonten, rueckmeldungen
+    from . import bereichskonten, materialkopien, rueckmeldungen
     with db:
         rueckmeldungen.schema(db)
         bereichskonten.schema(db)
+        materialkopien.schema(db)
 
 
 def connect(path: Path) -> sqlite3.Connection:

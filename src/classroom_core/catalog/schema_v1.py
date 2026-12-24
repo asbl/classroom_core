@@ -39,7 +39,7 @@ _APP_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/apps/([a-z0-9_]+)\.
 _KURS_PFAD_RE = re.compile(r"/(klasse-(?:katalog|\d{2}))/kurse/([a-z0-9][a-z0-9_-]{0,63})/?")
 _TEST_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/tests/([a-z0-9][a-z0-9-]{0,79})\.json")
 _MATERIALFELDER = ("name", "titel", "kind", "rolle", "gruppe", "zu", "pdf", "thumb", "url", "quelle", "deck",
-                   "html_art", "app_titel", "app_thema", "subject", "topic_id", "subtopic", "titel_alt", "thema_alt")
+                   "html_art", "app_titel", "app_thema", "subject", "topic_id", "subtopic", "titel_alt", "thema_alt", "art")
 
 
 # --- Zeit ----------------------------------------------------------------------------------

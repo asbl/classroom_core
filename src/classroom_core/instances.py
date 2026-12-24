@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from cryptography.fernet import InvalidToken
 
-from . import bereichskonten, codes, gruppen, materialkopien, rueckmeldungen
+from . import bereichskonten, codes, gruppen, kompetenztest_ergebnisse, materialkopien, rueckmeldungen
 from .config import Settings
 from .db import DB_NAME, connect
 
@@ -29,7 +29,8 @@ CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              'player_attempts', 'player_events', 'kompetenztest_attempts',
              'classroom_plugins', 'classroom_views', 'classroom_view_access',
              *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN,
-             *bereichskonten.TABELLEN, *materialkopien.TABELLEN)
+             *bereichskonten.TABELLEN, *materialkopien.TABELLEN,
+             *kompetenztest_ergebnisse.TABELLEN)
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 
@@ -74,7 +75,8 @@ def copy_rows(database, product, snapshot, *, include_settings=True):
         # Identifier doppelt quoten (Defense-in-Depth; table stammt aus festen Tupeln)
         columns = [row[1] for row in database.execute(f'PRAGMA main.table_info("{table}")')]
         old = [row[1] for row in database.execute(f'PRAGMA alt.table_info("{table}")')]
-        if not old and table in ('classroom_runden', 'classroom_feedback', *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN, *bereichskonten.TABELLEN):
+        if not old and table in ('classroom_runden', 'classroom_feedback', *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN, *bereichskonten.TABELLEN,
+                                 *kompetenztest_ergebnisse.TABELLEN):
             continue
         if set(columns) != set(old):
             raise RuntimeError(f'Abweichende Spalten: {table}')

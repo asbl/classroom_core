@@ -277,3 +277,55 @@ def test_serverseitige_versuche_sind_gebunden_und_nur_einmal_auswertbar(tmp_path
         assert db.execute("SELECT COUNT(*) FROM kompetenztest_attempts").fetchone()[0] == 0
     finally:
         db.close()
+
+
+def test_uebungslink_nur_nach_nicht_bestandener_kompetenz():
+    ueben = {"app": "c11_potenzrechnung", "modus": "negativ", "stufe": 1}
+    raw = _geaendert(("kompetenzen", 0, "ueben"), ueben)
+    test = pruefe_test(raw)
+    fassung = ausgabe(test, None, 5)
+    assert "ueben" not in json.dumps(fassung)
+    richtig = auswerten(test, None, 5, _loese(fassung))["kompetenzen"]
+    falsch = auswerten(test, None, 5, {})["kompetenzen"]
+    assert all("ueben" not in k for k in richtig)
+    assert falsch[0]["ueben"] == ueben and "ueben" not in falsch[1]
+    for wert in (None, {}, {**ueben, "x": 1}, {**ueben, "app": "../a"}, {**ueben, "modus": "a&b"}, {**ueben, "stufe": "1"},
+                 {**ueben, "stufe": True}):
+        with pytest.raises(TestFehler):
+            pruefe_test(_geaendert(("kompetenzen", 0, "ueben"), wert))
+
+
+def test_bruchfeld_bekommt_passende_eingabehilfe():
+    def felder(*loesungen):
+        raw = _geaendert(("kompetenzen", 0, "aufgaben"), [
+            {"typ": "eingabe", "text": "x", "felder": [{"art": "term", "loesung": x} for x in loesungen]}])
+        return ausgabe(pruefe_test(raw), ["1"], 1)["kompetenzen"][0]["aufgaben"][0]["felder"]
+    assert [f.get("bruch", False) for f in felder("3/4", "3^{6}", ["1/2", "x/2"])] == [True, False, False]
+
+
+def test_ergebnisse_je_kompetenz_zaehlen_den_ersten_versuch_ab_drei_personen(tmp_path):
+    from classroom_core.classroom_basis import create_auftrag, delete_auftrag, upsert_pseudonym
+    from classroom_core.kompetenztest_ergebnisse import je_kompetenz, merken
+    from classroom_core.config import Settings
+    settings = Settings(data_dir=tmp_path, webroot=tmp_path, base_url="https://classroom.example.org", code_pepper="pepper",
+                        teacher_password_hash="hash", publish_key="publish", lti_state_key=b"", lti_tool_key_pem="",
+                        lti_tool_kid="test", lti_salt_current="salt")
+    db = connect(tmp_path / "x.sqlite3")
+    db.execute("INSERT INTO classroom_lehrer(id,username,passwort_hash,aktiv,created) VALUES (1,'a','x',1,'2026')")
+    auftrag, _ = create_auftrag(db, settings, lehrer_id=1, titel="T", modus="code",
+                                positionen=[{"klasse": "klasse-05", "set": "t", "titel": "T",
+                                             "url": "/klasse-05/tests/t.json"}], expires="2099-12-31")
+
+    def ergebnis(a, b):
+        return {"kompetenzen": [{"id": "leicht", "richtig": a, "gesamt": 2}, {"id": "schwer", "richtig": b, "gesamt": 1}]}
+    pids = [upsert_pseudonym(db, auftrag["id"], name, "code") for name in ("A", "B", "C")]
+    for pid in pids[:2]:
+        merken(db, pid, 0, ergebnis(2, 0))
+    assert je_kompetenz(db, auftrag["id"]) == {}
+    merken(db, pids[2], 0, ergebnis(1, 1))
+    merken(db, pids[0], 0, ergebnis(0, 1))        # zweiter Versuch ändert nichts
+    schwer, leicht = je_kompetenz(db, auftrag["id"])[0]
+    assert (schwer["kompetenz"], schwer["personen"], round(schwer["quote"], 2)) == ("schwer", 3, .33)
+    assert (leicht["kompetenz"], round(leicht["quote"], 2)) == ("leicht", .83)
+    delete_auftrag(db, auftrag["id"])
+    assert db.execute("SELECT COUNT(*) FROM kompetenztest_ergebnisse").fetchone() == (0,)

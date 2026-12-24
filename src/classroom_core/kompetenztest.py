@@ -209,6 +209,7 @@ class Kompetenz:
     titel: str
     tipp: str | None
     aufgaben: tuple[tuple[str, tuple[Any, ...]], ...]     # (Kennung, Varianten)
+    ueben: tuple[str, str, int] | None = None             # Lernapp nach einem Fehler: (App, Modus, Stufe)
 
 
 @dataclass(frozen=True)
@@ -259,6 +260,18 @@ def _text(value: Any, maximum: int, ort: str) -> str:
     return value.strip()
 
 
+def _ueben(raw: Any, ort: str) -> tuple[str, str, int]:
+    """Verweis auf eine Lernapp. Ob es sie gibt, prüft erst der Aufrufer mit seinem App-Katalog."""
+    felder = {"app", "modus", "stufe"}
+    werte = _objekt(raw, felder, felder, ort)
+    app, modus, stufe = werte["app"], werte["modus"], werte["stufe"]
+    if (not isinstance(app, str) or not re.fullmatch(r"[a-z0-9_]{1,64}", app)
+            or not isinstance(modus, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", modus)
+            or type(stufe) is not int or not 0 <= stufe <= 99):
+        raise TestFehler(f"{ort}: App, Modus oder Stufe ungültig.")
+    return app, modus, stufe
+
+
 def _varianten(raw: Any, ort: str) -> tuple[Any, ...]:
     if not isinstance(raw, Mapping):
         raise TestFehler(f"{ort}: Objekt erwartet.")
@@ -286,7 +299,7 @@ def pruefe_test(raw: Any) -> Kompetenztest:
         raise TestFehler(f"Schema {SCHEMA} erwartet.")
     kompetenzen, kennungen = [], set()
     for eintrag in _liste(obj["kompetenzen"], 80, "Kompetenzen"):
-        k = _objekt(eintrag, {"id", "titel", "tipp", "aufgaben"}, {"id", "titel", "aufgaben"}, "Kompetenz")
+        k = _objekt(eintrag, {"id", "titel", "tipp", "ueben", "aufgaben"}, {"id", "titel", "aufgaben"}, "Kompetenz")
         kid = str(k["id"])
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", kid) or kid in kennungen:
             raise TestFehler(f"Ungültige oder doppelte Kompetenz: {kid!r}.")
@@ -295,7 +308,8 @@ def pruefe_test(raw: Any) -> Kompetenztest:
                          for i, a in enumerate(_liste(k["aufgaben"], 12, f"Kompetenz {kid}"), 1))
         kompetenzen.append(Kompetenz(
             id=kid, titel=_text(k["titel"], 300, f"Kompetenz {kid}, Titel"), aufgaben=aufgaben,
-            tipp=_text(k["tipp"], 500, f"Kompetenz {kid}, Tipp") if k.get("tipp") else None))
+            tipp=_text(k["tipp"], 500, f"Kompetenz {kid}, Tipp") if k.get("tipp") else None,
+            ueben=_ueben(k["ueben"], f"Kompetenz {kid}, Übung") if "ueben" in k else None))
     return Kompetenztest(_text(obj["titel"], 200, "Titel"), tuple(kompetenzen))
 
 
@@ -422,6 +436,10 @@ def _fassung(test, kennungen, seed):
             yield k, schluessel, aufgabe, folge
 
 
+def _nur_bruch(feld: Feld) -> bool:
+    return feld.art == "term" and all(re.fullmatch(r"-?[0-9]+/[0-9]+", _glatt(x)) for x in feld.loesung)
+
+
 def ausgabe(test: Kompetenztest, kennungen: Iterable[str] | None, seed: int) -> dict[str, Any]:
     """Fassung für Lernende, ohne Lösungen, Erklärungen und Hinweise."""
     out: dict[str, dict] = {}
@@ -433,7 +451,9 @@ def ausgabe(test: Kompetenztest, kennungen: Iterable[str] | None, seed: int) -> 
         if a.grafik:
             eintrag["grafik"] = a.grafik.model_dump(mode="json")
         if a.typ == "eingabe":
-            eintrag["felder"] = [{"vor": f.vor, "nach": f.nach, "art": f.art} for f in a.felder]
+            # `bruch` ändert nur die Eingabehilfe: Hochzahlen helfen bei „Schreibe 0,75 als Bruch“ nicht.
+            eintrag["felder"] = [{"vor": f.vor, "nach": f.nach, "art": f.art, **({"bruch": True} if _nur_bruch(f) else {})}
+                                 for f in a.felder]
         elif a.typ == "auswahl":
             eintrag.update(optionen=[a.optionen[i].text for i in folge], mehrere=a.mehrere)
         elif a.typ == "zuordnung":
@@ -515,8 +535,12 @@ def auswerten(test: Kompetenztest, kennungen: Iterable[str] | None, seed: int, a
         eintrag["aufgaben"].append(ergebnis)
         if k.tipp:
             eintrag["tipp"] = k.tipp
+        if k.ueben:
+            eintrag["ueben"] = dict(zip(("app", "modus", "stufe"), k.ueben, strict=True))
     for eintrag in out.values():
         eintrag["bestanden"] = bestanden(eintrag["richtig"], eintrag["gesamt"])
+        if eintrag["bestanden"]:
+            eintrag.pop("ueben", None)
     kompetenzen = list(out.values())
     return {"kompetenzen": kompetenzen, "richtig": sum(k["richtig"] for k in kompetenzen),
             "gesamt": sum(k["gesamt"] for k in kompetenzen)}

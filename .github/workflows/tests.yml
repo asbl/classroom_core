@@ -23,6 +23,6 @@ jobs:
       - name: Core und Dungeonmaster-Adapter installieren
         run: |
           python -m pip install '.[test]' \
-            'dungeonmaster-classroom @ https://github.com/asbl/dungeonmaster/archive/refs/heads/main.tar.gz'
+            'dungeonmaster-classroom @ https://github.com/asbl/dungeonmaster/archive/68d60ba1d5a2d2cb9151882f1075799491322cf5.tar.gz'
           python -m pip check
       - run: python -m pytest -q

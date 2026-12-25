@@ -123,11 +123,19 @@ class _Aufgabe(_Modell):
     erklaerung: Lang | None = None
 
 
+class Falsch(_Modell):
+    """Typische falsche Eingabe mit dem Fehler, der zu ihr führt."""
+    wert: Annotated[str, Field(min_length=1, max_length=MAX_ANTWORT)]
+    fehler: Kurz                       # Name des Fehlers, z. B. „Übertrag vergessen“
+    hinweis: Lang | None = None
+
+
 class Feld(_Modell):
     vor: Annotated[str, Field(max_length=300)] = ""
     nach: Annotated[str, Field(max_length=60)] = ""
     art: Literal["zahl", "menge", "text", "term", "code"] = "zahl"
     loesung: tuple[Annotated[str, Field(min_length=1, max_length=MAX_ANTWORT)], ...] = Field(min_length=1, max_length=12)
+    falsch: tuple[Falsch, ...] = Field(default=(), max_length=12)
 
     @model_validator(mode="before")
     @classmethod
@@ -142,6 +150,11 @@ class Feld(_Modell):
             raise ValueError(f"Lösung ist keine Zahl: {self.loesung}")
         if self.art == "menge" and any(menge(x) is None for x in self.loesung):
             raise ValueError(f"Lösung ist keine Zahlenmenge: {self.loesung}")
+        for i, f in enumerate(self.falsch):
+            if richtig(self.art, self.loesung, f.wert, self.nach):
+                raise ValueError(f"Falsche Eingabe zählt als richtig: {f.wert}")
+            if any(richtig(self.art, (g.wert,), f.wert, self.nach) for g in self.falsch[:i]):
+                raise ValueError(f"Falsche Eingabe gehört zu zwei Fehlern: {f.wert}")
         return self
 
 
@@ -154,6 +167,13 @@ class Option(_Modell):
     text: Lang
     richtig: bool = False
     hinweis: Lang | None = None        # Rückmeldung zu genau diesem Denkfehler
+    fehler: Kurz | None = None         # Name des Fehlers für die Auswertung, z. B. „Übertrag vergessen“
+
+    @model_validator(mode="after")
+    def _nur_falsche(self):
+        if self.richtig and self.fehler:
+            raise ValueError("Eine richtige Option hat keinen Fehler.")
+        return self
 
 
 class Auswahl(_Aufgabe):
@@ -333,6 +353,17 @@ def _richtig(feld: Feld, eingabe: str) -> bool:
 
 # ---------------------------------------------------------------- Ausgabe und Auswertung
 
+def _rueckmeldung(x: Option | Falsch) -> str:
+    """„Fehlername. Hinweis“ oder das, was davon angegeben ist."""
+    return " ".join(t for t in (f"{x.fehler}." if x.fehler else "", x.hinweis or "") if t)
+
+
+def _erkannt(treffer: Iterable[Option | Falsch]) -> dict[str, list[str]]:
+    treffer = list(treffer)
+    return {"hinweise": list(dict.fromkeys(filter(None, map(_rueckmeldung, treffer)))),
+            "fehler": [x.fehler for x in treffer if x.fehler]}
+
+
 def _auswahl(test: Kompetenztest, kennungen: Iterable[str] | None) -> list[Kompetenz]:
     if kennungen is None:
         return list(test.kompetenzen)
@@ -413,16 +444,19 @@ def _werte_aufgabe(a, folge: list[int], antwort: Any) -> dict[str, Any]:
         felder = [strukturell_gueltig and i < len(eingaben) and isinstance(eingaben[i], str)
                   and len(eingaben[i]) <= MAX_ANTWORT and _richtig(f, eingaben[i])
                   for i, f in enumerate(a.felder)]
-        return {"felder": felder, "loesung": [f"{f.vor} {f.loesung[0]} {f.nach}".strip() for f in a.felder]}
+        treffer = [next((x for x in f.falsch if richtig(f.art, (x.wert,), eingaben[i], f.nach)), None)
+                   for i, f in enumerate(a.felder) if f.falsch and strukturell_gueltig and not felder[i]
+                   and i < len(eingaben) and isinstance(eingaben[i], str) and len(eingaben[i]) <= MAX_ANTWORT]
+        return {"felder": felder, "loesung": [f"{f.vor} {f.loesung[0]} {f.nach}".strip() for f in a.felder],
+                **_erkannt(filter(None, treffer))}
     if a.typ == "auswahl":
         indizes = _indizes(antwort, len(folge), len(folge))
         strukturell_gueltig = (indizes is not None and len(indizes) == len(set(indizes))
                                and (a.mehrere or len(indizes) <= 1))
         gewaehlt = {folge[i] for i in indizes or [] if i is not None}
-        richtig = strukturell_gueltig and gewaehlt == {i for i, o in enumerate(a.optionen) if o.richtig}
-        return {"felder": [richtig], "loesung": [o.text for o in a.optionen if o.richtig],
-                "hinweise": [a.optionen[i].hinweis for i in sorted(gewaehlt)
-                             if a.optionen[i].hinweis and not a.optionen[i].richtig]}
+        korrekt = strukturell_gueltig and gewaehlt == {i for i, o in enumerate(a.optionen) if o.richtig}
+        return {"felder": [korrekt], "loesung": [o.text for o in a.optionen if o.richtig],
+                **_erkannt(a.optionen[i] for i in sorted(gewaehlt) if not a.optionen[i].richtig)}
     if a.typ == "zuordnung":
         gewaehlt = _indizes(antwort, len(a.kategorien), len(folge), leer=True)
         if gewaehlt is None:
@@ -485,7 +519,7 @@ def spielaufgaben(test: Kompetenztest, seed: int) -> list[dict[str, Any]]:
             wertung = {"felder": [{"art": f.art, "nach": f.nach, "loesung": list(f.loesung)} for f in a.felder]}
         elif a.typ == "auswahl" and not a.mehrere:
             wertung = {"indizes": [next(p for p, i in enumerate(folge) if a.optionen[i].richtig)],
-                       "hinweise": [a.optionen[i].hinweis or "" for i in folge]}
+                       "hinweise": [_rueckmeldung(a.optionen[i]) for i in folge]}
         elif a.typ == "zuordnung":
             wertung = {"indizes": [a.kategorien.index(a.zeilen[i].loesung) for i in folge]}
         else:

@@ -355,3 +355,36 @@ def test_spielaufgaben_trennen_ansicht_und_loesung():
         assert [("x", "y")[i] for i in zuordnung["wertung"]["indizes"]] == ["x" if z == "a" else "y"
                                                                          for z in zuordnung["ansicht"]["zeilen"]]
         json.dumps(aufgaben)
+
+
+def _mit_fehlern(**feld):
+    return {"schema": "classroom.test/1", "titel": "T", "kompetenzen": [{"id": "1", "titel": "K", "aufgaben": [
+        {"typ": "eingabe", "text": "Rechne", "felder": [{"vor": "6004 − 2738 =", "loesung": 3266, **feld},
+                                                        {"vor": "500 − 163 =", "loesung": 337, **feld}]},
+        {"typ": "auswahl", "text": "Wähle", "optionen": [
+            {"text": "ja", "richtig": True}, {"text": "nein", "fehler": "Verwechselt", "hinweis": "Lies genau."},
+            {"text": "nie", "fehler": "Geraten"}]}]}]}
+
+
+def test_typische_falsche_eingaben_nennen_den_fehler():
+    test = pruefe_test(_mit_fehlern(falsch=[{"wert": 4734, "fehler": "Ziffern vertauscht", "hinweis": "Entbündle."},
+                                            {"wert": 463, "fehler": "Ziffern vertauscht", "hinweis": "Entbündle."}]))
+    assert "Ziffern" not in json.dumps(ausgabe(test, None, 1), ensure_ascii=False)
+    folge = next(a["optionen"] for a in ausgabe(test, None, 1)["kompetenzen"][0]["aufgaben"] if a["typ"] == "auswahl")
+    def aufgaben(*antworten):
+        return auswerten(test, None, 1, {"1/1": list(antworten[:2]), "1/2": [folge.index(antworten[2])]})["kompetenzen"][0]["aufgaben"]
+    a, b = aufgaben("4 734", "463", "nein")
+    assert a["fehler"] == ["Ziffern vertauscht"] * 2 and a["hinweise"] == ["Ziffern vertauscht. Entbündle."]
+    assert b["fehler"] == ["Verwechselt"] and b["hinweise"] == ["Verwechselt. Lies genau."]
+    a, b = aufgaben("3266", "1", "nie")
+    assert a["fehler"] == a["hinweise"] == [] and b["hinweise"] == ["Geraten."]
+
+
+@pytest.mark.parametrize("falsch", [
+    [{"wert": "3 266", "fehler": "x"}],                                  # zählt als richtig
+    [{"wert": 12, "fehler": "x"}, {"wert": "12,0", "fehler": "y"}],      # nicht eindeutig
+    [{"wert": 12}],
+])
+def test_falsche_eingaben_sind_eindeutig(falsch):
+    with pytest.raises(TestFehler):
+        pruefe_test(_mit_fehlern(falsch=falsch))

@@ -14,6 +14,7 @@ Datenschutz: Elternmeldungen enthalten weder Name noch Kennung, IP oder Uhrzeit 
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 from collections import Counter
@@ -193,6 +194,26 @@ def _leer(klasse: str, stunde: str, kennung: str) -> dict:
             "antworten": Counter()}
 
 
+def _falsche(antworten: list, codes: list, geloest: bool) -> list:
+    """Falsche Antworten eines Versuchs, passend zu den Fehlertypen.
+
+    Die Apps protokollieren auch richtige Zwischenschritte. Nur wenn höchstens die letzte Antwort richtig
+    war, ist die Zuordnung eindeutig; sonst lieber kein Beispiel als ein falsches.
+    """
+    falsch = antworten[:-1] if geloest else antworten
+    return falsch if len(falsch) == len(codes) else []
+
+
+def fehlername(typ: str) -> str:
+    """Lesbarer Name einer Fehlerkennung aus den Apps, etwa ZU_FRUEH_AUFGEHOERT."""
+    if typ == "SONST":
+        return "Nicht zugeordnet"
+    text = typ.replace("_", " ").lower()
+    for ascii_, umlaut in (("ae", "ä"), ("oe", "ö"), ("ue", "ü")):
+        text = re.sub(rf"(?<![aeiouq]){ascii_}", umlaut, text)
+    return text[:1].upper() + text[1:]
+
+
 def _aufgaben(db, reader, daten) -> None:
     """Aufgaben- und Rundendaten der Materialseite, nur für die aktuell veröffentlichte App-Version."""
     from .appstats import set_versionen
@@ -234,7 +255,7 @@ def _aufgaben(db, reader, daten) -> None:
             antworten = werte.get("answer")
             if "SONST" in codes and isinstance(antworten, list):
                 frage = werte.get("q") or werte.get("task")
-                for code, antwort in zip(codes, antworten):
+                for code, antwort in zip(codes, _falsche(antworten, codes, werte.get("ok") == 1)):
                     if code == "SONST" and isinstance(frage, str) and isinstance(antwort, (str, int, float)):
                         eintrag["antworten"][f"{frage[:60]} → {str(antwort)[:30]}"] += 1
         for blatt in auswertung(db, klasse, manifest)["materialien"]:
@@ -316,5 +337,5 @@ def zusammenfassung(signal: dict) -> str:
     if signal["nicht_hilfreich"]:
         teile.append(f"{signal['nicht_hilfreich']} × nicht hilfreich")
     teile += [f"{GRUENDE[g]}: {n}" for g, n in signal["gruende"].items() if g in GRUENDE and n]
-    teile += [f"{typ}: {n}" for typ, n in signal["fehler"]]
+    teile += [f"{fehlername(typ)}: {n}" for typ, n in signal["fehler"]]
     return " · ".join(teile)[:MAX_TEXT]

@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from .. import mengen
 from ..plugin_adapters.player import resolve_material, translate_with
 from .contract import Activity, Launch, Material, accept_event
 from ..classroom_basis import (
@@ -114,6 +115,8 @@ async def post_attempt(request: Request, settings, db: sqlite3.Connection) -> JS
     if material is None:
         return JSONResponse({"detail": "href ist kein Katalog-Material."}, status_code=400,
                             headers=SECURITY_HEADERS)
+    if voll := mengen.verbuchen(request, f"pseudonym:{pid}", len(material.model_dump_json())):
+        return voll
     attempt_id = "try-" + secrets.token_hex(8)
     launch = Launch(
         protocol="classroom.player/1",
@@ -193,6 +196,8 @@ async def _post_batch(
     if not isinstance(items, list) or not items or len(items) > MAX_MESSAGES:
         return JSONResponse({"detail": f"{key} muss eine nicht leere Liste (max. {MAX_MESSAGES}) sein."},
                             status_code=400, headers=SECURITY_HEADERS)
+    if voll := mengen.verbuchen(request, f"pseudonym:{pid}", len(await request.body())):
+        return voll
     raw_events: list[str] = []
     rejected = 0
     for item in items:

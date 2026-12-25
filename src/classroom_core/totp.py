@@ -1,11 +1,9 @@
-"""Zwei-Faktor-Anmeldung für den Lehrkraftbereich: TOTP (RFC 6238) und Login-Bremse.
+"""Zwei-Faktor-Anmeldung für den Lehrkraftbereich: TOTP (RFC 6238).
 
 - TOTP: SHA-1, 6 Stellen, 30 s — das, was jede Authenticator-App kann. Das Geheimnis liegt in
   `teacher_settings` (SQLite im Daten-Volume, im nächtlichen Backup enthalten). Zurücksetzen bei
   verlorenem Gerät nur auf dem Server (Runbook), nicht über das Dashboard.
-- Bremse: Fehlversuche (Passwort oder Code) je Absender-IP; ab dem 5. wächst die Wartezeit
-  (2, 4, 8 … höchstens 60 s). Bewusst keine harte Sperre: hinter der Schul-NAT teilen sich alle
-  Geräte eine IP, ein Kind darf die Lehrkraft nicht aussperren können.
+- Die Bremse gegen Durchprobieren liegt in `anmeldebremse`.
 """
 
 from __future__ import annotations
@@ -13,12 +11,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import math
 import secrets
 import sqlite3
 import struct
 import time
 from urllib.parse import quote
+
+from .anmeldebremse import Bremse  # noqa: F401  bisheriger Ort
 
 STEP = 30
 DIGITS = 6
@@ -75,38 +74,3 @@ def store_secret(db: sqlite3.Connection, secret: str) -> None:
     with db:
         db.execute("INSERT INTO teacher_settings(key, value) VALUES (?, ?)"
                    " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (KEY, secret))
-
-
-class Bremse:
-    """Wachsende Wartezeit nach Fehlversuchen, je Schlüssel (IP). Nur im Arbeitsspeicher."""
-
-    FREI = 4          # so viele Fehlversuche ohne Wartezeit
-    MAX_WARTEN = 60
-    VERGESSEN = 3600  # nach 1 h ohne Fehlversuch beginnt die Zählung neu
-
-    def __init__(self):
-        self._eintraege: dict[str, tuple[int, float, float]] = {}   # key -> (fehler, frei_ab, zuletzt)
-
-    def wartezeit(self, key: str, now: float | None = None) -> int:
-        now = now if now is not None else time.time()
-        fehler, frei_ab, zuletzt = self._eintraege.get(key, (0, 0.0, 0.0))
-        if now - zuletzt > self.VERGESSEN:
-            self._eintraege.pop(key, None)
-            return 0
-        return max(0, math.ceil(frei_ab - now))
-
-    def fehlschlag(self, key: str, now: float | None = None) -> int:
-        now = now if now is not None else time.time()
-        fehler, _, zuletzt = self._eintraege.get(key, (0, 0.0, 0.0))
-        if now - zuletzt > self.VERGESSEN:
-            fehler = 0
-        fehler += 1
-        warten = 0 if fehler <= self.FREI else min(2 ** (fehler - self.FREI), self.MAX_WARTEN)
-        self._eintraege[key] = (fehler, now + warten, now)
-        if len(self._eintraege) > 5000:     # Speicher begrenzen: Alte zuerst vergessen
-            for k in [k for k, v in self._eintraege.items() if now - v[2] > self.VERGESSEN]:
-                del self._eintraege[k]
-        return fehler
-
-    def erfolg(self, key: str) -> None:
-        self._eintraege.pop(key, None)

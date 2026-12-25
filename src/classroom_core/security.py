@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 from urllib.parse import urlsplit
 
@@ -27,6 +28,16 @@ PAGE_HEADERS = {
 }
 
 SCHREIB_METHODEN = ("POST", "PUT", "PATCH", "DELETE")
+
+
+def bearer_ok(request: Request, *tokens: str) -> bool:
+    """Bearer-Token in konstanter Zeit vergleichen; leere Tokens gelten nie.
+
+    Verglichen werden Bytes: `compare_digest` lehnt Text mit Umlauten mit einem TypeError ab, und jeder
+    kann solche Zeichen im Header schicken."""
+    header = (request.headers.get("Authorization") or "").encode("utf-8", "surrogatepass")
+    treffer = [hmac.compare_digest(header, f"Bearer {token}".encode()) for token in tokens if token]
+    return any(treffer)
 
 
 def client_key(request: Request) -> str:

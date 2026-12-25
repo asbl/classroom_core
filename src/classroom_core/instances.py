@@ -31,6 +31,8 @@ CLASSROOM = ('classroom_lehrer', 'classroom_recovery', 'classroom_einladungen',
              *GRUPPENTABELLEN, *rueckmeldungen.TABELLEN,
              *bereichskonten.TABELLEN, *materialkopien.TABELLEN,
              *kompetenztest_ergebnisse.TABELLEN)
+# Bekannte Anmeldeadressen verfallen und werden nie zwischen Instanzen übertragen.
+FLUECHTIG = ('anmelde_herkunft',)
 CLASSROOM_SETTING = "(key GLOB 'classroom_totp:*' OR key='classroom_totp_secret')"
 
 
@@ -94,7 +96,7 @@ def prepare(snapshot, settings):
     with closing(readonly(settings.database)) as source, closing(sqlite3.connect(snapshot)) as target:
         verify(source)
         tables = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if 'codes' not in tables or tables - {*MATERIAL, *CLASSROOM, 'teacher_settings', 'sqlite_sequence'}:
+        if 'codes' not in tables or tables - {*MATERIAL, *CLASSROOM, *FLUECHTIG, 'teacher_settings', 'sqlite_sequence'}:
             raise RuntimeError('Unbekannter Datenbestand; erst Zuordnung prüfen')
         if 'teacher_settings' in tables and source.execute(
                 f"SELECT 1 FROM teacher_settings WHERE key IS NULL OR (key != 'totp_secret' AND NOT {CLASSROOM_SETTING})"

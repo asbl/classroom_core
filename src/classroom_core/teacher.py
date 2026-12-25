@@ -23,7 +23,7 @@ from . import totp
 from .klasse import foerder_liste, hervorgehoben
 from .stats import SCHULZEIT, cockpit_zeitraum
 from .stats import code_rows, fehler_hotspots, klassen_name, lokalzeit, nutzungs_stats, set_overview
-from .teacher_auth import (_require, _token_ok, einrichten, einrichten_page, login, login_page,
+from .teacher_auth import (_require, _statistik_ok, einrichten, einrichten_page, login, login_page,
                            logout, zwei_faktor, zwei_faktor_page)
 from .teacher_codes import code_ablauf, code_detail, code_entfernen, codes_form_page, create_codes
 from .teacher_layout import _balken, _e, _klassen, _klassen_query, _page, _typ, _catalog, stylesheet
@@ -278,7 +278,7 @@ def api_statistik(request: Request, app, fuer_classroom=False) -> JSONResponse:
     Maschinen-Token). Nur Zähler je Set/Fehlertyp/Klasse, keine pro-Code-Daten (die bleiben in
     /lehrkraft/api/uebersicht). Grundlage für den externen Aggregator, siehe
     docs/statistik-instanzen-plan.md."""
-    if not fuer_classroom:
+    if not fuer_classroom and not _statistik_ok(request, app.state.settings):
         denied = _require(request, app)
         if denied:
             return denied
@@ -286,7 +286,7 @@ def api_statistik(request: Request, app, fuer_classroom=False) -> JSONResponse:
     db, reader = app.state.db, _catalog(app)
     from .lernstatistik import classroom_export, material_statistik
     if fuer_classroom or app.state.product == 'classroom':
-        if not _token_ok(request, app.state.settings):
+        if not _statistik_ok(request, app.state.settings):
             return JSONResponse({'detail': 'nicht angemeldet'}, status_code=401)
         statistik = classroom_export(db)
         statistik['material'] = material_statistik(db, reader)

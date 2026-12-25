@@ -7,7 +7,6 @@ geprüft. Die Endpunkte liefern keine Serverpfade und führen kein Deployment au
 
 from __future__ import annotations
 
-import hmac
 import json
 import logging
 import re
@@ -20,6 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
+from . import security
 from .catalog.release import (
     MAX_BODY,
     RELEASE_ID_RE,
@@ -39,8 +39,7 @@ def _answer(detail: str, status: int) -> JSONResponse:
 
 
 def _authenticated(request: Request, settings: Settings) -> bool:
-    return hmac.compare_digest(request.headers.get("Authorization") or "",
-                               f"Bearer {settings.publish_key}")
+    return security.bearer_ok(request, settings.publish_key)
 
 
 def _valid_scope(scope: str) -> bool:

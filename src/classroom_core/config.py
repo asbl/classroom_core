@@ -126,6 +126,8 @@ class Settings:
     # Maschinen-Token für Agenten/CI (nur lesender Zugriff auf den Lehrkraftbereich,
     # siehe docs/zugang-lehrkraft-token.md). Leer = deaktiviert.
     teacher_api_token: str = ""
+    # Eigenes Token für den externen Aggregator: öffnet nur die anonyme Statistik. Leer = deaktiviert.
+    statistik_token: str = ""
     # Weitere eigene Domains derselben Instanz (z. B. classroom.example.org), kommagetrennt in
     # OM_EXTRA_BASE_URLS — LTI-target_link_uri und Redirects duerfen auf jede davon zeigen.
     extra_base_urls: tuple = ()
@@ -218,6 +220,7 @@ class Settings:
             lti_salts=lti_salts,
             lti_platforms=lti_platforms,
             teacher_api_token=_env("TEACHER_API_TOKEN"),
+            statistik_token=_env("STATISTIK_TOKEN"),
             peer_apis=parse_peer_apis(_env("OM_PEER_APIS")),
             plugin_directory_url=plugin_directory_url,
             plugin_allow_private=_env("OM_PLUGIN_ALLOW_PRIVATE") == "1",

@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import html
 import logging
-import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +10,7 @@ import bcrypt
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import security, totp
+from . import anmeldebremse, security, totp
 from .config import Settings
 from .teacher_layout import _klassen_query, _page
 
@@ -36,13 +34,15 @@ def _state(app, name: str, factory):
     return getattr(app.state, name)
 
 
-def _bremse(app) -> totp.Bremse:
-    return _state(app, "login_bremse", totp.Bremse)
+KONTO = "lehrkraft"      # ein gemeinsames Konto
 
 
-def _client_key(request: Request) -> str:
-    # X-Real-IP nur bei explizit vertrauenswürdigem Proxy (OM_TRUST_PROXY=1) — siehe security.py.
-    return security.client_key(request)
+def _passwort_versuch(request: Request, app) -> anmeldebremse.Versuch:
+    return anmeldebremse.konto(app, request, KONTO, KONTO)
+
+
+def _code_versuch(request: Request, app) -> anmeldebremse.Versuch:
+    return anmeldebremse.zwei_faktor(app, request, KONTO, KONTO)
 
 
 async def _password_ok(app, password: str) -> bool:
@@ -127,8 +127,7 @@ def _zu_viele(warten: int, json_mode: bool, form: str = LOGIN_FORM):
                         headers=headers)
 
 
-def _fehlschlag(request: Request, app, was: str) -> None:
-    n = _bremse(app).fehlschlag(_client_key(request))
+def _melden(was: str, n: int) -> None:
     LOG.warning("Lehrkraft-Anmeldung fehlgeschlagen (%s), %d. Fehlversuch in Folge", was, n)
 
 
@@ -142,7 +141,8 @@ async def login(request: Request, app):
     """Form-POST (Browser, ohne JS) oder JSON (API). Ist Zwei-Faktor eingerichtet, setzt der
     Browser-Weg erst ein kurzlebiges Zwischen-Cookie (-> /lehrkraft/2fa); JSON braucht `totp`."""
     json_mode = "application/json" in request.headers.get("content-type", "")
-    warten = _bremse(app).wartezeit(_client_key(request))
+    versuch, zweiter = _passwort_versuch(request, app), _code_versuch(request, app)
+    warten = versuch.wartezeit()
     if warten:
         return _zu_viele(warten, json_mode)
     if json_mode:
@@ -155,9 +155,12 @@ async def login(request: Request, app):
     else:
         body = await request.form()
         password = str(body.get("password") or "")
+    if warten := versuch.wartezeit():       # erneut, denn das Lesen der Anfrage kann dauern
+        return _zu_viele(warten, json_mode)
+    n = versuch.vorab()
     if not password or not await _password_ok(app, password):
-        _fehlschlag(request, app, "Passwort")
-        warten = _bremse(app).wartezeit(_client_key(request))
+        _melden("Passwort", n)
+        warten = versuch.wartezeit()
         if warten:
             return _zu_viele(warten, json_mode)
         if json_mode:
@@ -165,13 +168,16 @@ async def login(request: Request, app):
         return HTMLResponse(_page("Anmelden", LOGIN_FORM + _fehler("Anmeldung fehlgeschlagen.")), status_code=401)
     secret = totp.stored_secret(app.state.db)
     if json_mode:
+        if secret and (warten := zweiter.wartezeit()):
+            return _zu_viele(warten, json_mode)
         if secret and not _totp_ok(app, secret, body.get("totp")):
-            _fehlschlag(request, app, "Zwei-Faktor")
-            warten = _bremse(app).wartezeit(_client_key(request))
+            _melden("Zwei-Faktor", zweiter.fehlschlag())
+            warten = zweiter.wartezeit()
             if warten:
                 return _zu_viele(warten, json_mode)
             return JSONResponse({"detail": "Zwei-Faktor-Code fehlt oder ist falsch."}, status_code=401)
-        _bremse(app).erfolg(_client_key(request))
+        versuch.erfolg()
+        zweiter.erfolg()
         resp = JSONResponse({"ok": True})
         _set_session_cookie(resp, app)
         return resp
@@ -182,7 +188,7 @@ async def login(request: Request, app):
         resp.set_cookie(PENDING_COOKIE, token, httponly=True, samesite="lax", secure=True,
                         max_age=PENDING_MINUTES * 60, path="/lehrkraft/")
         return resp
-    _bremse(app).erfolg(_client_key(request))
+    versuch.erfolg()
     resp = RedirectResponse("/lehrkraft/", status_code=303)
     _set_session_cookie(resp, app)
     return resp
@@ -211,14 +217,15 @@ async def zwei_faktor(request: Request, app):
     eintrag, token = _pending(request, app)
     if not eintrag:
         return RedirectResponse("/lehrkraft/login", status_code=303)
-    warten = _bremse(app).wartezeit(_client_key(request))
+    form = await request.form()
+    versuch = _code_versuch(request, app)
+    warten = versuch.wartezeit()
     if warten:
         return _zu_viele(warten, False, ZWEI_FAKTOR_FORM)
-    form = await request.form()
     secret = totp.stored_secret(app.state.db)
     if not secret or not _totp_ok(app, secret, form.get("code")):
-        _fehlschlag(request, app, "Zwei-Faktor")
-        warten = _bremse(app).wartezeit(_client_key(request))
+        _melden("Zwei-Faktor", versuch.fehlschlag())
+        warten = versuch.wartezeit()
         if warten:
             return _zu_viele(warten, False, ZWEI_FAKTOR_FORM)
         eintrag[1] += 1
@@ -230,7 +237,8 @@ async def zwei_faktor(request: Request, app):
                                   ZWEI_FAKTOR_FORM.replace("{fehler}", _fehler("Code falsch oder abgelaufen."))),
                             status_code=401)
     _state(app, "pending", dict).pop(token, None)
-    _bremse(app).erfolg(_client_key(request))
+    versuch.erfolg()
+    _passwort_versuch(request, app).erfolg()
     resp = RedirectResponse("/lehrkraft/", status_code=303)
     resp.delete_cookie(PENDING_COOKIE, path="/lehrkraft/")
     _set_session_cookie(resp, app)
@@ -314,25 +322,25 @@ def login_page() -> HTMLResponse:
 
 
 # Maschinen-Token (Bearer TEACHER_API_TOKEN, Secret-Datei) für Agenten/CI: nur lesend (GET),
-# nur auf diese Pfade — nie Login/2FA-Einrichtung (dort liegen Einrichtungsgeheimnisse) und
-# nie schreibende Routen. Doku: docs/zugang-lehrkraft-token.md.
+# nur auf diese Pfade — nie Login/2FA-Einrichtung (dort liegen Einrichtungsgeheimnisse), nie die
+# Detailseite eines Codes (sie zeigt den Klartext-Code, und der darf schreiben) und nie schreibende Routen. Doku: docs/zugang-lehrkraft-token.md.
 TOKEN_PFADE = ("/lehrkraft/api/", "/lehrkraft/export.csv", "/lehrkraft/export.json", "/lehrkraft/vorschau")
-TOKEN_CODE_RE = re.compile(r"/lehrkraft/code/\d+/?$")
 
 
 def _token_ok(request: Request, settings) -> bool:
-    if not settings.teacher_api_token:
-        return False
-    return hmac.compare_digest(request.headers.get("Authorization") or "",
-                               f"Bearer {settings.teacher_api_token}")
+    return security.bearer_ok(request, settings.teacher_api_token)
+
+
+def _statistik_ok(request: Request, settings) -> bool:
+    """Anonyme Statistik: eigenes Token des Aggregators oder das Lese-Token."""
+    return security.bearer_ok(request, settings.statistik_token, settings.teacher_api_token)
 
 
 def _token_erlaubt(request: Request) -> bool:
     if request.method not in ("GET", "HEAD"):
         return False
     path = request.url.path
-    return (path.startswith(TOKEN_PFADE) or path.rstrip("/") == "/lehrkraft"
-            or bool(TOKEN_CODE_RE.fullmatch(path)))
+    return path.startswith(TOKEN_PFADE) or path.rstrip("/") == "/lehrkraft"
 
 
 def _require(request: Request, app):

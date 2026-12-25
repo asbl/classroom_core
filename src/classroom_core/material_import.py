@@ -70,7 +70,7 @@ def stage(source: Settings, target: Settings, destination: Path):
         _snapshot(target.database, classroom)
         with closing(instances.readonly(material)) as db:
             tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            known = {*instances.MATERIAL, *instances.CLASSROOM, "teacher_settings", "sqlite_sequence"}
+            known = {*instances.MATERIAL, *instances.CLASSROOM, *instances.FLUECHTIG, "teacher_settings", "sqlite_sequence"}
             if source.product == "material":
                 known.add("instance_info")
             if "codes" not in tables or tables - known:

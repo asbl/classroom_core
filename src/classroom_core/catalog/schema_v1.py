@@ -38,7 +38,7 @@ SCHULZEIT = ZoneInfo("Europe/Berlin")
 _APP_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/apps/([a-z0-9_]+)\.html")
 _KURS_PFAD_RE = re.compile(r"/(klasse-(?:katalog|\d{2}))/kurse/([a-z0-9][a-z0-9_-]{0,63})/?")
 _TEST_PFAD_RE = re.compile(r"(?:/(klasse-(?:katalog|\d{2})))?/tests/([a-z0-9][a-z0-9-]{0,79})\.json")
-_MATERIALFELDER = ("name", "titel", "kind", "rolle", "gruppe", "zu", "pdf", "thumb", "url", "quelle", "deck",
+_MATERIALFELDER = ("name", "titel", "kind", "rolle", "gruppe", "zu", "pdf", "thumb", "url", "quelle", "renderpaket", "deck",
                    "html_art", "app_titel", "app_thema", "subject", "topic_id", "subtopic", "titel_alt", "thema_alt", "art")
 
 
@@ -213,14 +213,14 @@ def _pruefe_artefaktplan(item: dict, klasse: str, dateien: Container[str]) -> No
         if not isinstance(artefakt, dict):
             raise ValueError("Ungültiges Artefakt.")
         rolle, pfad = artefakt.get("role"), artefakt.get("path")
-        if (rolle not in ("pdf", "url", "quelle", "deck", "script") or rolle in rollen
+        if (rolle not in ("pdf", "url", "quelle", "renderpaket", "deck", "script") or rolle in rollen
                 or not isinstance(pfad, str) or f"{klasse}/{pfad}" not in dateien
                 or (rolle != "script" and item.get(rolle) != pfad)
                 or not isinstance(artefakt.get("sha256"), str)
                 or not re.fullmatch("[a-f0-9]{64}", artefakt["sha256"])):
             raise ValueError("Ungültige Artefaktdatei oder Prüfsumme.")
         rollen.add(rolle)
-    erwartet = {rolle for rolle in ("pdf", "url", "quelle", "deck") if item.get(rolle)}
+    erwartet = {rolle for rolle in ("pdf", "url", "quelle", "renderpaket", "deck") if item.get(rolle)}
     if item.get("deck"):
         erwartet.discard("url")  # Der gemeinsame Betrachter hat eine eigene Prüfsumme.
     if item.get("html_art") == "folien":
@@ -231,6 +231,12 @@ def _pruefe_artefaktplan(item: dict, klasse: str, dateien: Container[str]) -> No
 
 def _pruefe_material(item: dict, klasse: str, dateien: Container[str]) -> None:
     """Blätter brauchen ein PDF. Dokumente und Folien dürfen stattdessen eine Seite mitbringen."""
+    if item.get("renderpaket"):
+        paket, quelle = item["renderpaket"], item.get("quelle", "")
+        if (item.get("kind") != "worksheet" or not paket.startswith("lehrkraft/")
+                or not paket.endswith(".render.zip") or not quelle.startswith("lehrkraft/")
+                or not quelle.endswith(".qmd")):
+            raise ValueError("Renderpaket und zugehörige Quelle müssen geschützte Lehrerdateien sein.")
     if not item.get("name"):
         raise ValueError("Material ohne Name.")
     if not isinstance(item.get("hashes", {}), dict):
@@ -293,7 +299,7 @@ def pruefe_manifest_v1(manifest, klasse: str, dateien: Container[str]) -> dict:
                 for feld in _MATERIALFELDER:
                     if item.get(feld) is not None and not isinstance(item[feld], str):
                         raise ValueError(f"Ungültiges Materialfeld: {feld}.")
-                for feld in ("pdf", "thumb", "url", "quelle", "deck"):
+                for feld in ("pdf", "thumb", "url", "quelle", "renderpaket", "deck"):
                     # Die Deck-Adresse zeigt auf den Betrachter des Servers. Er gehört zum Paket,
                     # aber nicht zum Release; `_pruefe_material` und die Dateiprüfung sichern ihn ab.
                     if item.get(feld) and not (feld == "url" and key == "material" and item.get("deck")):

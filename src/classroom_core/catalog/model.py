@@ -47,7 +47,7 @@ Slug = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2048)]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
-FileRole = Literal["pdf", "thumb", "html", "h5p", "url", "quelle", "deck", "script"]
+FileRole = Literal["pdf", "thumb", "html", "h5p", "url", "quelle", "renderpaket", "deck", "script"]
 Visibility = Literal["public", "teacher"]
 
 

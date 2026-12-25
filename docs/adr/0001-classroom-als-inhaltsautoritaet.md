@@ -36,6 +36,24 @@ xAPI-Endpunkte, Player-Brücken, Versionierung und Cleanup mehrfach.
 5. **Konsumenten lesen über einen `CatalogReader`**, nicht über Manifestdateien.
 6. **Kein dauerhafter Dual-Write.** Während jeder Umstellung gibt es genau einen Writer.
 
+### Nachtrag: gerenderte eigene Arbeitsblattkopien
+
+Die Regel „Classroom führt keinen QMD-, MDX- oder Paketcode aus“ gilt weiterhin für den
+Classroom-Prozess. Für private Lehrkraft-Kopien kann ein **separater interner
+`material-renderer`-Dienst** die Vorschau, Druckfassung und PDF erzeugen. Er verwendet
+dasselbe eigenständige Engine-Paket wie die Materialwerkstatt, aber kein von Classroom
+nachgebautes Rendering. Der Dienst erhält nur ein validiertes Renderpaket und den Text der
+eigenen Kopie, authentifiziert den Aufruf und isoliert jeden Build in einem frischen Worker
+mit Wegwerf-Arbeitsbereich und kleiner Umgebung.
+
+Das veröffentlichte Standardrendering bleibt beim Erzeuger. Der Zusatzdienst verändert
+weder Release noch Materialwerkstatt und wird nicht für Schüler oder öffentliche Seiten
+verwendet. `renderpaket` ist eine optionale Rolle für lehrkraftinterne Dateien; es ist nicht in
+den öffentlichen Datei-Freigaben enthalten. Private `_local`-Vorlagen, Filter und rohe
+verschachtelte Quellen werden nicht ungeprüft übernommen. Öffentliche Fallbacks werden
+als Warnung angezeigt; nicht sicher paketierbare Abhängigkeiten verhindern das
+Online-Renderpaket, statt Inhalt still zu verändern.
+
 Damit ist die Aussage „Die Veröffentlichung bleibt bei Material“ in
 `online-material/docs/instanzen.md` abgelöst.
 

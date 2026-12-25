@@ -388,3 +388,20 @@ def test_typische_falsche_eingaben_nennen_den_fehler():
 def test_falsche_eingaben_sind_eindeutig(falsch):
     with pytest.raises(TestFehler):
         pruefe_test(_mit_fehlern(falsch=falsch))
+
+
+def test_kanonische_fehler_id_in_eingabe_und_auswahl():
+    daten = _mit_fehlern(falsch=[{"wert": 4734, "fehler": "Ziffern vertauscht",
+                                  "fehler_id": "F-ADD-03", "hinweis": "Entbündle."}])
+    daten["kompetenzen"][0]["aufgaben"][1]["optionen"][1]["fehler_id"] = "F-ADD-01"
+    test = pruefe_test(daten)
+    folge = next(a["optionen"] for a in ausgabe(test, None, 1)["kompetenzen"][0]["aufgaben"] if a["typ"] == "auswahl")
+    ergebnis = auswerten(test, None, 1, {"1/1": ["4 734", "337"], "1/2": [folge.index("nein")]})["kompetenzen"][0]["aufgaben"]
+    assert ergebnis[0]["fehler_ids"] == ["F-ADD-03"]
+    assert ergebnis[1]["fehler_ids"] == ["F-ADD-01"]
+
+
+@pytest.mark.parametrize("fehler_id", ["add-01", "F-ADD-1", "F-ADD-01; DROP TABLE", "x"])
+def test_ungueltige_fehler_id_wird_abgewiesen(fehler_id):
+    with pytest.raises(TestFehler):
+        pruefe_test(_mit_fehlern(falsch=[{"wert": 4734, "fehler": "Ziffern vertauscht", "fehler_id": fehler_id}]))

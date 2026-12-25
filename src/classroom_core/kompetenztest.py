@@ -123,10 +123,14 @@ class _Aufgabe(_Modell):
     erklaerung: Lang | None = None
 
 
+FehlerID = Annotated[str, Field(pattern=r"^F-[A-Z]{2,5}-\d{2}$")]
+
+
 class Falsch(_Modell):
     """Typische falsche Eingabe mit dem Fehler, der zu ihr führt."""
     wert: Annotated[str, Field(min_length=1, max_length=MAX_ANTWORT)]
     fehler: Kurz                       # Name des Fehlers, z. B. „Übertrag vergessen“
+    fehler_id: FehlerID | None = None  # Kanonische Fehlerart aus der Förderdatenbank
     hinweis: Lang | None = None
 
 
@@ -168,6 +172,7 @@ class Option(_Modell):
     richtig: bool = False
     hinweis: Lang | None = None        # Rückmeldung zu genau diesem Denkfehler
     fehler: Kurz | None = None         # Name des Fehlers für die Auswertung, z. B. „Übertrag vergessen“
+    fehler_id: FehlerID | None = None  # Kanonische Fehlerart aus der Förderdatenbank
 
     @model_validator(mode="after")
     def _nur_falsche(self):
@@ -361,7 +366,8 @@ def _rueckmeldung(x: Option | Falsch) -> str:
 def _erkannt(treffer: Iterable[Option | Falsch]) -> dict[str, list[str]]:
     treffer = list(treffer)
     return {"hinweise": list(dict.fromkeys(filter(None, map(_rueckmeldung, treffer)))),
-            "fehler": [x.fehler for x in treffer if x.fehler]}
+            "fehler": [x.fehler for x in treffer if x.fehler],
+            "fehler_ids": list(dict.fromkeys(x.fehler_id for x in treffer if x.fehler_id))}
 
 
 def _auswahl(test: Kompetenztest, kennungen: Iterable[str] | None) -> list[Kompetenz]:

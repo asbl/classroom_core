@@ -166,3 +166,16 @@ def test_zuweisen_link_ist_geschlossen(db, monkeypatch):
     monkeypatch.setattr(berichte, "_catalog", lambda *a: SimpleNamespace(manifest_v1=lambda k: MANIFEST))
     html = berichte.feedback_page(None, SimpleNamespace(state=SimpleNamespace(db=db))).body.decode()
     assert "typ=FB_std-1%7Cab.qmd'>zuweisen</a>" in html and "zu schwer: 1" in html
+
+
+def test_beispiele_nur_bei_eindeutiger_zuordnung():
+    assert rm._falsche(["6", "8"], ["SONST"], geloest=True) == ["6"]
+    assert rm._falsche(["6"], ["SONST"], geloest=False) == ["6"]
+    # richtige Zwischenschritte dazwischen: keine Zuordnung möglich
+    assert rm._falsche(["8", "7", "3"], ["SONST"], geloest=True) == []
+
+
+def test_fehlername():
+    assert rm.fehlername("ZU_FRUEH_AUFGEHOERT") == "Zu früh aufgehört"
+    assert rm.fehlername("NEUE_QUELLE") == "Neue quelle"
+    assert rm.fehlername("SONST") == "Nicht zugeordnet"

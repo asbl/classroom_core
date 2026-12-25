@@ -139,6 +139,11 @@ class Settings:
     plugin_directory_url: str = ""
     plugin_allow_private: bool = False
     catalog_release_classes: tuple[str, ...] = ()
+    # Interner Renderdienst; leer bedeutet: Online-Vorschau/PDF nicht konfiguriert.
+    renderer_url: str = ""
+    renderer_token: str = ""
+    renderer_timeout: int = 300
+    renderer_allow_private: bool = False
 
     @property
     def database(self) -> Path:
@@ -203,6 +208,26 @@ class Settings:
                 raise RuntimeError('OM_PLUGIN_DIRECTORY_URL ist ungültig')
             if ziel.scheme == 'http' and ziel.hostname not in ('127.0.0.1', 'localhost', '::1'):
                 raise RuntimeError('HTTP für OM_PLUGIN_DIRECTORY_URL ist nur auf Loopback erlaubt')
+        renderer_url = _env('OM_RENDERER_URL').rstrip('/')
+        renderer_token = _env('OM_RENDERER_TOKEN')
+        renderer_allow_private = _env('OM_RENDERER_ALLOW_PRIVATE') == '1'
+        renderer_timeout = int(_env('OM_RENDERER_TIMEOUT') or '300')
+        if not 1 <= renderer_timeout <= 300:
+            raise RuntimeError('OM_RENDERER_TIMEOUT muss zwischen 1 und 300 Sekunden liegen')
+        if renderer_url:
+            try:
+                ziel = urlsplit(renderer_url)
+                ziel.port
+            except ValueError:
+                raise RuntimeError('OM_RENDERER_URL ist ungültig') from None
+            if (ziel.scheme not in ('http', 'https') or not ziel.hostname or ziel.query or ziel.fragment
+                    or ziel.username or ziel.password):
+                raise RuntimeError('OM_RENDERER_URL ist ungültig')
+            if (ziel.scheme == 'http' and ziel.hostname not in LOOPBACK_HOSTS
+                    and not renderer_allow_private):
+                raise RuntimeError('HTTP für OM_RENDERER_URL ist nur auf Loopback oder mit OM_RENDERER_ALLOW_PRIVATE=1 erlaubt')
+            if len(renderer_token) < 16:
+                raise RuntimeError('OM_RENDERER_TOKEN oder OM_RENDERER_TOKEN_FILE mit mindestens 16 Zeichen ist erforderlich')
         settings = cls(
             product=product,
             catalog_release_classes=classes,
@@ -224,6 +249,10 @@ class Settings:
             peer_apis=parse_peer_apis(_env("OM_PEER_APIS")),
             plugin_directory_url=plugin_directory_url,
             plugin_allow_private=_env("OM_PLUGIN_ALLOW_PRIVATE") == "1",
+            renderer_url=renderer_url,
+            renderer_token=renderer_token,
+            renderer_timeout=renderer_timeout,
+            renderer_allow_private=renderer_allow_private,
         )
         # LTI 1.3 über plain HTTP wäre angreifbar (id_token im Klartext-POST): nur HTTPS erlauben
         # (lokale Entwicklung auf localhost/127.0.0.1 ausgenommen).

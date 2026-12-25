@@ -51,12 +51,12 @@ _ITEM_FIELDS = {
     "uebungen": {"subject": "subject", "topic_id": "topic", "subtopic": "subtopic"},
     "foerder": {"titel": "title"},
 }
-_VERSION_KEYS = {"material": ("pdf", "thumb", "html", "url", "quelle", "deck", "html_art", "hashes", "artifacts",
+_VERSION_KEYS = {"material": ("pdf", "thumb", "html", "url", "quelle", "renderpaket", "deck", "html_art", "hashes", "artifacts",
                               "sha256", "v"), "uebungen": ("v", "sha256"),
                  "foerder": ("pdf",)}
-_FILE_ROLES = ("pdf", "thumb", "html", "url", "quelle", "deck")
+_FILE_ROLES = ("pdf", "thumb", "html", "url", "quelle", "renderpaket", "deck")
 # Dürfen auch woanders hinzeigen (fremde Seite, Betrachter mit Parametern) und bleiben dann Angaben.
-_VERWEIS_ROLES = ("url", "quelle", "deck")
+_VERWEIS_ROLES = ("url", "quelle", "renderpaket", "deck")
 _UEBUNG_INHALT = frozenset({"app", "app_thema", "subject", "topic_id", "subtopic"})
 _MATERIAL_EINSATZ = frozenset({"name", "zu"})
 _STUNDE = {"titel": "title", "datum": "date", "due": "due", "lerngruppe": "group", "thema": "topic",

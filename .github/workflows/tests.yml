@@ -1,5 +1,12 @@
 name: Core tests
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+# Neuer Push auf denselben PR bricht den veralteten Lauf ab; alle anderen Läufe bleiben unberührt.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

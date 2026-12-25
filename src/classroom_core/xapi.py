@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from . import mengen
 from .codes import is_valid_format, verify_code
 from .config import Settings
 
@@ -96,6 +97,8 @@ async def post_statements(request: Request, settings: Settings, db: sqlite3.Conn
     statements = body if isinstance(body, list) else [body]
     if not statements or len(statements) > MAX_STATEMENTS:
         return JSONResponse({"detail": f"1..{MAX_STATEMENTS} Statements erwartet."}, status_code=400)
+    if voll := mengen.code(request, who, len(await request.body())):
+        return voll
     received = datetime.now(timezone.utc).isoformat(timespec="seconds")
     ids, accepted, duplicate, rejected = [], 0, 0, 0
     with db:   # Commit am Ende, Rollback bei Fehlern

@@ -28,6 +28,8 @@ from .catalog import classroom_reader
 
 KEY_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 MAX_VALUE_BYTES = 16 * 1024
+MAX_SCHLUESSEL = 64
+MAX_GESAMT_BYTES = 1024 * 1024
 MAX_DIAGNOSE_BYTES = 256 * 1024
 MAX_DONE_BYTES = 256 * 1024
 BOGENWEISE = "_bogenweise"
@@ -182,6 +184,10 @@ async def put_storage(request: Request, settings: Settings, db: sqlite3.Connecti
             raw = json.dumps(value, ensure_ascii=False, allow_nan=False)
             if len(raw.encode()) > limit:
                 return JSONResponse({"detail": "Fortschrittsspeicher voll."}, status_code=400)
+        anzahl, belegt = db.execute("SELECT count(*), COALESCE(sum(length(CAST(value AS BLOB))),0) FROM user_storage"
+                                    " WHERE code_id=? AND key!=?", (who["id"], key)).fetchone()
+        if anzahl >= MAX_SCHLUESSEL or belegt + len(raw.encode()) > MAX_GESAMT_BYTES:
+            return JSONResponse({"detail": "Speicher dieses Codes ist voll."}, status_code=413)
         _speichern(db, who["id"], key, raw)
     return JSONResponse({"ok": True, "key": key})
 

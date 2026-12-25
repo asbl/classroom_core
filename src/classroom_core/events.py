@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from . import mengen
 from .codes import is_valid_format, verify_code
 from .diagnose import gueltiges_event as diagnose_gueltig
 from .feedback import gueltiges_event as feedback_gueltig
@@ -108,6 +109,8 @@ async def post_events(request: Request, settings: Settings, db: sqlite3.Connecti
     events = body.get("events")
     if not isinstance(events, list) or not events or len(events) > MAX_EVENTS:
         return JSONResponse({"detail": "events muss eine nicht leere Liste (max. 1000) sein."}, status_code=400)
+    if voll := mengen.code(request, who, len(await request.body())):
+        return voll
     received = datetime.now(timezone.utc).isoformat(timespec="seconds")
     receipts = []
     vkarte = None   # wird erst bei Bedarf aus dem Manifest aufgebaut (einmalig pro Request)

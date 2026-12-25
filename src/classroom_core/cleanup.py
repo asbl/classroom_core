@@ -54,6 +54,7 @@ def purge_code_data(db: sqlite3.Connection, code_id: int) -> dict:
 def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
     from .lernstand5 import foerderverlauf_sichern, schuljahr_bereinigen
     from .rueckmeldungen import bereinigen
+    from . import anmeldebremse
 
     today = today or date.today().isoformat()
     grenze = loeschgrenze(today)
@@ -71,6 +72,7 @@ def cleanup_expired(db: sqlite3.Connection, today: str | None = None) -> dict:
         foerderverlauf_sichern(db, today)
         erhebungen = schuljahr_bereinigen(db, today)
         bereinigen(db, today)
+        anmeldebremse.bereinigen(db)
         # Samt Pseudonymen und Fortschritt (ON DELETE CASCADE, FK an in db.connect).
         classroom = db.execute("DELETE FROM classroom_auftraege WHERE expires < ?", (grenze,)).rowcount
         # Player-Versuche ohne Events (Dialog geöffnet, nie gespielt) nach 7 Tagen verwerfen;

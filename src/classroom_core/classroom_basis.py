@@ -160,6 +160,20 @@ def verify_token(settings: Settings, token: str, now: int | None = None) -> dict
     return {"a": a, "p": p, "e": e, "q": data['q']}
 
 
+def rueckkehrcode(settings: Settings, auftrag_id: int, pseudonym: str) -> str:
+    """Kurzer Code, mit dem nur die Person selbst ein vergebenes Kürzel auf einem anderen Gerät öffnet.
+
+    Er wird berechnet und nicht gespeichert; so gibt es ihn auch für Teilnahmen aus der Zeit davor."""
+    text = "\x1f".join(("rueckkehr", str(auftrag_id), pseudonym)).encode()
+    zahl = int.from_bytes(hmac.new(_mac_key(settings), text, hashlib.sha256).digest()[:8], "big")
+    return "".join(codes.CROCKFORD[zahl >> (5 * i) & 31] for i in range(4))
+
+
+def rueckkehrcode_ok(settings: Settings, auftrag_id: int, pseudonym: str, eingabe: str) -> bool:
+    eingabe = normalize_join_code(eingabe).translate(str.maketrans("OIL", "011"))
+    return hmac.compare_digest(eingabe.encode(), rueckkehrcode(settings, auftrag_id, pseudonym).encode())
+
+
 def token_ablauf(settings: Settings, auftrag_expires: str) -> int:
     """Ablauf des Tickets: Ende des Löschdatums des Auftrags (Sekunden)."""
     d = date.fromisoformat(auftrag_expires)

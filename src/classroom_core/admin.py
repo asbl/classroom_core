@@ -9,7 +9,6 @@ dafür verschlüsselt in der DB (Fernet, Schlüssel aus LTI_STATE_KEY bzw. CODE_
 
 from __future__ import annotations
 
-import hmac
 import re
 import sqlite3
 from datetime import date
@@ -17,6 +16,7 @@ from datetime import date
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from . import security
 from .codes import create_code, hash_code, is_valid_format, normalize
 from .config import Settings
 from .stats import school_year_end
@@ -26,8 +26,7 @@ DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _auth(request: Request, settings: Settings) -> bool:
-    # konstanter Zeitvergleich gegen den Maschinenschlüssel
-    return hmac.compare_digest(request.headers.get("Authorization") or "", f"Bearer {settings.publish_key}")
+    return security.bearer_ok(request, settings.publish_key)
 
 
 async def _json_body(request: Request) -> dict | None:

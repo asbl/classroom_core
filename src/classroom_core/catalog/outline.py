@@ -31,6 +31,11 @@ def public_outline(catalog: Catalog) -> list[dict[str, Any]]:
     return _outline(catalog)
 
 
+def editable_outline(catalog: Catalog, thumbnail=None, *, learning=False) -> list[dict[str, Any]]:
+    """Gliederung für Editor und Lernansicht, weiterhin ohne Quellpfade oder Lösungen."""
+    return _outline(catalog, thumbnail, editable=True, learning=learning)
+
+
 def _outline(catalog: Catalog, thumbnail=None, *, editable=False, learning=False) -> list[dict[str, Any]]:
     collections: list[dict[str, Any]] = []
     for collection in catalog.collections:
@@ -99,4 +104,4 @@ def _outline(catalog: Catalog, thumbnail=None, *, editable=False, learning=False
     return collections
 
 
-__all__ = ["public_outline"]
+__all__ = ["editable_outline", "public_outline"]

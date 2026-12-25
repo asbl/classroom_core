@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from os import PathLike
 
@@ -192,22 +193,31 @@ def cockpit_zeitraum():
 
 def code_rows(db, webroot, klasse=None, *, zeitraum=None):
     """Pro Code: Stammdaten + task_stats. Lädt je Klasse das Manifest aus dem Webroot.
-    Liefert Liste von Dicts für Dashboard/Export."""
+    Liefert Liste von Dicts für Dashboard/Export. Events werden in einer Abfrage gebündelt."""
     sql = "SELECT c.id, c.klasse, c.lerngruppe, c.label, c.expires, c.revoked, c.created, c.kind FROM codes c"
     params = []
     if klasse:
         sql += " WHERE c.klasse = ?"
         params.append(klasse)
+    codes = db.execute(sql, params).fetchall()
+    tasks, sessions = defaultdict(list), defaultdict(list)
+    event_sql = ("SELECT e.code_id,e.type,e.ts,e.set_id,e.stunde,e.data FROM events e "
+                 "JOIN codes c ON c.id=e.code_id WHERE e.type IN ('task','session')")
+    if klasse:
+        event_sql += " AND c.klasse=?"
+    event_sql += " ORDER BY e.code_id,e.type,e.ts"
+    for cid, art, ts, set_id, stunde, data in db.execute(event_sql, params):
+        if art == "task":
+            tasks[cid].append((ts, set_id, stunde, data))
+        else:
+            sessions[cid].append((ts,))
     out = []
     manifests = {}
-    for cid, kl, lg, label, expires, revoked, created, kind in db.execute(sql, params):
+    for cid, kl, lg, label, expires, revoked, created, kind in codes:
         if kl not in manifests:
             manifests[kl] = manifest_index(load_manifest(webroot, kl))
-        rows = db.execute(
-            "SELECT ts, set_id, stunde, data FROM events WHERE code_id = ? AND type = 'task' ORDER BY ts",
-            (cid,)).fetchall()
-        sess = db.execute(
-            "SELECT ts FROM events WHERE code_id = ? AND type = 'session' ORDER BY ts", (cid,)).fetchall()
+        rows = tasks.get(cid, ())
+        sess = sessions.get(cid, ())
         stats = task_stats(rows, manifests[kl])
         stats["logins"] = len(sess)
         stats["first_login"] = sess[0][0] if sess else None
@@ -354,11 +364,16 @@ def set_overview(db, webroot, klasse=None) -> list[dict]:
             manifests[kl] = manifest_index(load_manifest(webroot, kl))
         return manifests[kl]
 
-    for cid, kl, _kind in db.execute(sql, params):
-        rows = db.execute(
-            "SELECT ts, set_id, stunde, data FROM events WHERE code_id = ? AND type = 'task'", (cid,)
-        ).fetchall()
-        for einsatz, ps in task_stats(rows, index_fuer(kl))["per_einsatz"].items():
+    codes = db.execute(sql, params).fetchall()
+    rows_by_code = defaultdict(list)
+    event_sql = ("SELECT e.code_id,e.ts,e.set_id,e.stunde,e.data FROM codes c "
+                 "CROSS JOIN events e ON e.code_id=c.id WHERE c.revoked=0 AND e.type='task'")
+    if klasse:
+        event_sql += " AND c.klasse=?"
+    for cid, ts, set_id, stunde, data in db.execute(event_sql, params):
+        rows_by_code[cid].append((ts, set_id, stunde, data))
+    for cid, kl, _kind in codes:
+        for einsatz, ps in task_stats(rows_by_code.get(cid, ()), index_fuer(kl))["per_einsatz"].items():
             o = out.setdefault((kl, einsatz), {"set_id": ps["set_id"], "titel": ps["titel"], "pflicht": ps["pflicht"],
                                                "klasse": kl, "stunde": einsatz_teile(einsatz)[0],
                                                "datum": ps["datum"], "stundentitel": ps["stundentitel"],

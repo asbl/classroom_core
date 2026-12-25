@@ -4,9 +4,11 @@
 - manifest_v1:    verlustfreie Abbildung Klassenmanifest Schema 1 <-> Katalog
 - course_preview: Import des pfadbereinigten Kursraum-Exports
 - reader:         CatalogReader-Schnittstelle und Webroot-Leser für den Altbestand
+- app_reader:     AppCatalogReader und Webroot-Leser für klasse-katalog/katalog.json
 - release:        unveränderliche Releases, Aktivierung/Rollback und Release-Leser
 """
 
+from .app_reader import AppCatalogReader, WebrootAppCatalogReader, app_catalog_reader
 from .course_preview import COURSE_PREVIEW_PRODUCER, COURSE_PREVIEW_SCHEMA, from_course_preview
 from .manifest_v1 import (
     conflicts_v1,
@@ -43,10 +45,12 @@ from .release import (
     ReleaseStore,
     ReleaseTooLargeError,
     ReleaseValidationError,
+    parse_release_metadata,
     release_reader,
 )
 
 __all__ = [
+    "AppCatalogReader",
     "CATALOG_SCHEMA",
     "COURSE_PREVIEW_PRODUCER",
     "COURSE_PREVIEW_SCHEMA",
@@ -69,7 +73,9 @@ __all__ = [
     "ReleaseTooLargeError",
     "ReleaseValidationError",
     "Section",
+    "WebrootAppCatalogReader",
     "WebrootCatalogReader",
+    "app_catalog_reader",
     "classroom_reader",
     "conflicts_v1",
     "datei_pfad",
@@ -78,6 +84,7 @@ __all__ = [
     "item_fields_v1",
     "material_id_v1",
     "normalize_paths_for_release",
+    "parse_release_metadata",
     "placement_v1",
     "thaw",
     "to_manifest_v1",

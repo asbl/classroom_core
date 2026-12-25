@@ -24,6 +24,7 @@ from classroom_core.catalog import (
 )
 from classroom_core.config import Settings
 from classroom_core.routes import register_learning_routes
+from classroom_core.view_releases import select_release, select_release_details
 from classroom_core.catalog.release import (
     ReleaseCatalogReader,
     ReleaseConflictError,
@@ -759,3 +760,32 @@ def test_versionskarte_ignoriert_mehrdeutige_altangaben(tmp_path):
                for name in ("erste", "zweite")]
     (folder / "manifest.json").write_text(json.dumps({"schema": 1, "stunden": stunden}))
     assert versionskarte(settings, "klasse-05") == {("erste", "eins"): "erste", ("zweite", "eins"): "zweite"}
+
+
+def test_release_auswahl_und_historie_teilen_einen_scope_snapshot(tmp_path, monkeypatch):
+    store = ReleaseStore(tmp_path / "releases")
+    _lesson_zip(tmp_path / "first.zip", b"eins")
+    _lesson_zip(tmp_path / "second.zip", b"zwei")
+    first = store.publish("klasse-05", tmp_path / "first.zip", expected="-")
+    second = store.publish("klasse-05", tmp_path / "second.zip", expected=first["release_id"])
+    original = ReleaseStore._directory
+    calls = []
+
+    def only_once(self, scope, *, create=False):
+        calls.append(scope)
+        if len(calls) > 1:
+            raise ReleaseStateError("Scope wurde während der Auswahl erneut aufgelöst")
+        return original(self, scope, create=create)
+
+    monkeypatch.setattr(ReleaseStore, "_directory", only_once)
+    selection = select_release_details(store.root, "klasse-05", "material")
+    assert selection.release_id == second["release_id"]
+    assert selection.record.scope == "klasse-05"
+    with pytest.raises(ReleaseNotFoundError):
+        selection.read_artifact("fehlt.pdf")
+    assert calls == ["klasse-05"]
+    calls.clear()
+    selected, _, history = select_release(store.root, "klasse-05", "material", history=True)
+    assert selected == second["release_id"]
+    assert history == [first["release_id"], second["release_id"]]
+    assert calls == ["klasse-05"]

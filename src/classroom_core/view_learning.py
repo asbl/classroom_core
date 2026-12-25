@@ -18,7 +18,7 @@ from .klasse import hervorgehoben, loesungen_gesperrt
 from .kompetenztest import TestFehler, anfrage, lade_test
 from .kompetenztest_attempts import freigabe_aus_query, start_versuch, wert_versuch
 from .userstorage import save_diagnosis, save_view_result, view_diagnose
-from .view_releases import _selection, read_artifact, read_jpeg
+from .view_releases import read_jpeg, select_release_details
 from .view_rules import apply_rules, entries
 
 _PARAMS = {"modus", "stufe", "profil", "lock", "runde", "seed", "werkzeug", "leise",
@@ -165,9 +165,11 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
     """Erneut gegen die aktuelle Auswahl prüfen, auch bei direkten Dateiabrufen."""
     if token is not None and who is None:
         raise ReleaseNotFoundError("Material nicht verfügbar.")
-    _, directory, _, selected, outline, images, envelope = _selection(
-        root, view.scope, "material", view.selected_release, True, learning=True)
-    catalog = envelope.catalog
+    selection = select_release_details(
+        root, view.scope, "material", view.selected_release, preview=True, learning=True)
+    directory, selected = selection.directory, selection.release_id
+    outline, images = selection.outline, selection.images
+    catalog = selection.catalog
     try:
         manifest = to_manifest_v1(catalog)
     except ValueError:
@@ -334,7 +336,7 @@ def learning_content(root, view, group, token=None, operation=None, *, db, who=N
                 if operation != action["type"]:
                     raise ReleaseNotFoundError("Material nicht verfügbar.")
                 href = targets[token]
-                data = read_artifact(directory, selected, href, envelope.artifacts[href])
+                data = selection.read_artifact(href)
                 if operation == "test":
                     return _test_befehl(who, payload, data, action, db)
                 if operation == "pdf" and not data.startswith(b"%PDF-"):

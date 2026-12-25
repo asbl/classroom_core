@@ -126,13 +126,31 @@ def gruppe_fuer(position):
             'fehler': Counter(), 'erledigt': 0, 'codes': 0, 'runden': 0}
 
 
-def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
+def auftragsdaten(db):
+    """Runden und Fortschritt aller Aufträge in zwei Abfragen für gebündelte Auswertungen."""
+    runden = defaultdict(list)
+    for auftrag_id, pid, pos, zeit, daten in db.execute(
+            'SELECT p.auftrag_id,r.pseudonym_id,r.pos,r.erstellt,r.daten FROM classroom_runden r '
+            'JOIN classroom_pseudonyme p ON p.id=r.pseudonym_id ORDER BY r.id'):
+        runden[auftrag_id].append((pid, pos, zeit, daten))
+    fortschritt = defaultdict(list)
+    for auftrag_id, pos, status, wert, kommentar, grund in db.execute(
+            'SELECT p.auftrag_id,f.pos,f.status,fb.wert,fb.kommentar,fb.grund FROM classroom_fortschritt f '
+            'JOIN classroom_pseudonyme p ON p.id=f.pseudonym_id '
+            'LEFT JOIN classroom_feedback fb USING(pseudonym_id,pos)'):
+        fortschritt[auftrag_id].append((pos, status, wert, kommentar, grund))
+    return runden, fortschritt
+
+
+def auftragsgruppen(db, auftrag_id, positionen, lokal=False, *, runden=None, fortschritt=None):
     gruppen = [gruppe_fuer(position) for position in positionen]
     stimmen = [Counter() for position in positionen]
     verlauf = defaultdict(list)
-    for pid, pos, zeit, daten in db.execute(
+    if runden is None:
+        runden = db.execute(
             'SELECT pseudonym_id,pos,erstellt,daten FROM classroom_runden r JOIN classroom_pseudonyme p '
-            'ON p.id=r.pseudonym_id WHERE p.auftrag_id=? ORDER BY r.id', (auftrag_id,)):
+            'ON p.id=r.pseudonym_id WHERE p.auftrag_id=? ORDER BY r.id', (auftrag_id,))
+    for pid, pos, zeit, daten in runden:
         werte = json.loads(daten)
         gruppe = gruppen[pos]
         anzahl = werte['bearbeitet']
@@ -151,10 +169,12 @@ def auftragsgruppen(db, auftrag_id, positionen, lokal=False):
         tageswerte(gruppe, tag, werte['selbst'], werte['geloest'] - werte['selbst'], werte['falsch'])
         if anzahl:
             verlauf[pid, pos].append(werte['selbst'] / anzahl)
-    for pos, status, wert, kommentar, grund in db.execute(
+    if fortschritt is None:
+        fortschritt = db.execute(
             'SELECT pos,status,wert,kommentar,grund FROM classroom_fortschritt f JOIN classroom_pseudonyme p '
             'ON p.id=f.pseudonym_id LEFT JOIN classroom_feedback USING(pseudonym_id,pos) '
-            'WHERE p.auftrag_id=?', (auftrag_id,)):
+            'WHERE p.auftrag_id=?', (auftrag_id,))
+    for pos, status, wert, kommentar, grund in fortschritt:
         gruppe = gruppen[pos]
         gruppe['erledigt'] += int(status == 'erledigt')
         gruppe['codes'] += int(status != 'offen')
@@ -186,8 +206,11 @@ def classroom_export(db):
     gruppen = []
     tage = Counter()
     fehler = Counter()
-    for nummer, daten, erstellt in db.execute('SELECT id,positionen,created FROM classroom_auftraege ORDER BY id'):
-        for gruppe in auftragsgruppen(db, nummer, json.loads(daten)):
+    auftraege = db.execute('SELECT id,positionen,created FROM classroom_auftraege ORDER BY id').fetchall()
+    runden, fortschritt = auftragsdaten(db) if auftraege else ({}, {})
+    for nummer, daten, erstellt in auftraege:
+        for gruppe in auftragsgruppen(db, nummer, json.loads(daten), runden=runden.get(nummer, ()),
+                                      fortschritt=fortschritt.get(nummer, ())):
             if not (gruppe['runden'] or gruppe['feedback']['gesamt'] or gruppe['codes']):
                 continue
             gruppe['einsatz'] = hashlib.sha256(f"{erstellt}:{gruppe['einsatz']}".encode()).hexdigest()[:20]

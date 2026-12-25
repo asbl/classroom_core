@@ -48,13 +48,15 @@ wird eine Variante gezogen, die Antworten werden gemischt. Werte stehen ausdrüc
 
 | `typ` | Felder | Punkte |
 |---|---|---|
-| `eingabe` | `felder: [{vor, nach, art, loesung}]`, `loesung` als Wert oder Liste erlaubter Schreibweisen | je Feld |
-| `auswahl` | `optionen: [{text, richtig, hinweis}]`, `mehrere: true` bei mehreren richtigen | 1 |
+| `eingabe` | `felder: [{vor, nach, art, loesung, falsch}]`, `loesung` als Wert oder Liste erlaubter Schreibweisen | je Feld |
+| `auswahl` | `optionen: [{text, richtig, hinweis, fehler}]`, `mehrere: true` bei mehreren richtigen | 1 |
 | `zuordnung` | `kategorien`, `zeilen: [{text, loesung}]` | je Zeile |
 | `reihenfolge` | `zeilen` in richtiger Folge, `stoerer`, `als_code: true` | 1 |
 
 `fest: true` verhindert das Mischen bei `auswahl` und `zuordnung`. `hinweis` erklärt genau den Denkfehler einer
-falschen Option. Bestanden ist eine Kompetenz mit höchstens einem Fehler
+falschen Option, `fehler` gibt ihm einen kurzen Namen. Bei Eingabefeldern nennt
+`falsch: [{wert, fehler, hinweis}]` typische falsche Eingaben. Ein Wert darf nur zu einem Fehler gehören und nicht
+als richtig zählen. Lernende lesen „Fehlername. Hinweis“. Bestanden ist eine Kompetenz mit höchstens einem Fehler
 oder ab 80 % der Punkte. Ohne einen einzigen Punkt ist sie nie bestanden.
 
 `ueben` nennt eine Lernapp für die Zeit nach einem Fehler. Die Auswertung gibt den Verweis nur zu nicht
@@ -103,5 +105,7 @@ Tabelle `kompetenztest_attempts` nur Versuchkennung, Kontext, Test-Hash, Kompete
 Verbrauchsflag; eingegebene Antworten werden nie gespeichert. Der Client kann die Punkte-Events nicht selbst
 schreiben. In Aufträgen meldet der Browser das Ergebnis wie bei den Lernapps. Zusätzlich speichert der Server in
 `kompetenztest_ergebnisse` die Punkte des ersten Versuchs je Pseudonym, Position und Kompetenz. Daraus sieht die
-Lehrkraft ab drei Personen, welche Aufgabe schwerfiel; mit dem Auftrag werden die Punkte gelöscht. In der Selbstdiagnose-Auswertung
+Lehrkraft ab drei Personen, welche Aufgabe schwerfiel; mit dem Auftrag werden die Punkte gelöscht. Bei
+Gruppendiagnosen speichert der Server zum ersten Versuch außerdem die Namen der erkannten Fehler je Kürzel, nie die
+Antwort selbst. Nur die Lehrkraft sieht sie unter „Diagnose & Förderung“; mit dem Auftrag werden sie gelöscht. In der Selbstdiagnose-Auswertung
 zählt je Nummer der neueste Versuch.

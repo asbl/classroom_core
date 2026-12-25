@@ -33,6 +33,7 @@ kompetenzen:
   - id: "1"                     # beim Selbstdiagnosebogen die Nummer
     titel: Potenzen berechnen
     tipp: Verdopple.            # optional, erscheint nur nach einem nicht bestandenen Test
+    ueben: {app: c11_potenzrechnung, modus: regeln, stufe: 1}   # optional, siehe unten
     aufgaben:
       - typ: eingabe
         text: Berechne.
@@ -55,6 +56,9 @@ wird eine Variante gezogen, die Antworten werden gemischt. Werte stehen ausdrüc
 `fest: true` verhindert das Mischen bei `auswahl` und `zuordnung`. `hinweis` erklärt genau den Denkfehler einer
 falschen Option. Bestanden ist eine Kompetenz mit höchstens einem Fehler
 oder ab 80 % der Punkte. Ohne einen einzigen Punkt ist sie nie bestanden.
+
+`ueben` nennt eine Lernapp für die Zeit nach einem Fehler. Die Auswertung gibt den Verweis nur zu nicht
+bestandenen Kompetenzen zurück. Classroom macht daraus einen Link in den App-Katalog; unbekannte Apps entfallen.
 
 `art` eines Eingabefelds:
 
@@ -79,6 +83,9 @@ und `nummern: {1: [Aufgaben], …}`. Titel, Ich-kann-Sätze und Tipps kommen bei
 jede Ich-kann-Aussage eine Aufgabe; fehlt etwas, bricht der Bau ab. Die YAML-Datei ist Teil der
 Veröffentlichungsrevision. `inv paketcheck` prüft jede Variante gegen das Format.
 
+Kopfübungen: Liegt neben einem Arbeitsblatt `<blatt>.test.yaml` mit `titel` und `aufgaben`, wird jede Aufgabe eine
+eigene Kompetenz mit sprechender `id`. Das Manifest kennzeichnet die Übung mit `art: Kopfübung`.
+
 ## Auswertung und Zugriff
 
 Ein Start liefert eine zufällige `attempt`-Kennung, niemals einen Client-Seed. Die Auswertung akzeptiert nur
@@ -94,5 +101,7 @@ Die Lösungen verlassen den Server erst mit der Auswertung. Gespeichert werden i
 mögliche Punkte je Kompetenz, bei Klassencodes mit Gerätekennung. Für die kurze Versuchsdauer speichert die
 Tabelle `kompetenztest_attempts` nur Versuchkennung, Kontext, Test-Hash, Kompetenzauswahl, Seed, Zeitstempel und
 Verbrauchsflag; eingegebene Antworten werden nie gespeichert. Der Client kann die Punkte-Events nicht selbst
-schreiben. In Aufträgen meldet der Browser das Ergebnis wie bei den Lernapps. In der Selbstdiagnose-Auswertung
+schreiben. In Aufträgen meldet der Browser das Ergebnis wie bei den Lernapps. Zusätzlich speichert der Server in
+`kompetenztest_ergebnisse` die Punkte des ersten Versuchs je Pseudonym, Position und Kompetenz. Daraus sieht die
+Lehrkraft ab drei Personen, welche Aufgabe schwerfiel; mit dem Auftrag werden die Punkte gelöscht. In der Selbstdiagnose-Auswertung
 zählt je Nummer der neueste Versuch.

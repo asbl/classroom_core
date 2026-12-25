@@ -250,12 +250,16 @@ def _aufgaben(db, reader, daten) -> None:
 
 
 def _auftraege(db, daten, lehrer) -> None:
-    from .lernstatistik import auftragsgruppen
+    from .lernstatistik import auftragsdaten, auftragsgruppen
 
-    for nummer, roh, besitzer in db.execute(
-            "SELECT id,positionen,lehrer_id FROM classroom_auftraege ORDER BY id").fetchall():
+    auftraege = db.execute(
+        "SELECT id,positionen,lehrer_id FROM classroom_auftraege ORDER BY id").fetchall()
+    runden, fortschritt = auftragsdaten(db) if auftraege else ({}, {})
+    for nummer, roh, besitzer in auftraege:
         positionen = json.loads(roh)
-        for position, gruppe in zip(positionen, auftragsgruppen(db, nummer, positionen, lokal=True)):
+        gruppen = auftragsgruppen(db, nummer, positionen, lokal=True, runden=runden.get(nummer, ()),
+                                  fortschritt=fortschritt.get(nummer, ()))
+        for position, gruppe in zip(positionen, gruppen):
             stunde, set_id = einsatz_teile(gruppe["set_id"])
             key = gruppe["klasse"], stunde or gruppe["stunde"], set_id
             eintrag = daten.setdefault(key, _leer(*key))

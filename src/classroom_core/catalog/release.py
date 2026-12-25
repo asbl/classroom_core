@@ -308,6 +308,15 @@ def _envelope(raw: Any, scope: str) -> _Envelope:
     return _Envelope(hashlib.sha256(metadata).hexdigest(), metadata, catalog, artifacts, normalized)
 
 
+def parse_release_metadata(metadata: bytes, scope: str) -> ReleaseRecord:
+    """Öffentlicher Lesezugriff auf kanonische Release-Metadaten ohne Artefaktprüfung."""
+    envelope = _envelope(_json_bytes(metadata, "release.json"), scope)
+    if envelope.metadata != metadata:
+        raise ReleaseStateError("Release-Metadaten sind nicht kanonisch.")
+    return ReleaseRecord(envelope.release_id, scope, envelope.catalog, envelope.metadata,
+                         envelope.raw, envelope.artifacts)
+
+
 def _from_preview(raw: Any, scope: str) -> _Envelope:
     try:
         imported = import_course(raw, scope)
@@ -546,6 +555,22 @@ class ReleaseStore:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+
+    def directory(self, scope: str) -> Path:
+        """Geprüfter Scope-Pfad für öffentliche Lesezugriffe."""
+        return self._directory(scope)
+
+    def read_state(self, scope: str, *, directory: Path | None = None) -> ReleaseState | None:
+        """Aktuellen Status lesen; ``directory`` hält zusammengehörige Lesezugriffe auf einem Snapshot."""
+        if directory is None:
+            directory = self._directory(scope)
+        return self._read_state(directory, scope)
+
+    def read_metadata(self, scope: str, release_id: str, *, directory: Path | None = None) -> bytes:
+        """Kanonische Metadaten lesen, optional aus dem zuvor geprüften Scope-Verzeichnis."""
+        if directory is None:
+            directory = self._directory(scope)
+        return self._metadata(directory, release_id)
 
     def state(self, scope: str) -> dict[str, Any]:
         directory = self._directory(scope)
@@ -820,5 +845,5 @@ __all__ = [
     "Artifact", "RELEASE_SCHEMA", "ReleaseCatalogReader", "ReleaseConflictError", "ReleaseError",
     "ReleaseNotFoundError", "ReleasePreconditionError", "ReleaseRecord", "ReleaseState",
     "ReleaseStateError", "ReleaseStore", "ReleaseTooLargeError", "ReleaseValidationError",
-    "release_reader",
+    "parse_release_metadata", "release_reader",
 ]

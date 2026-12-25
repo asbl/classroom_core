@@ -526,11 +526,9 @@ def test_bytes(settings, klasse: str, name: str) -> bytes | None:
         return None
     try:
         if klasse in (getattr(settings, "catalog_release_classes", ()) or ()):
-            from .view_releases import _selection, read_artifact
-            _, directory, _, selected, _, _, envelope = _selection(
-                settings.release_root, klasse, "material", None, False)
-            artifact = envelope.artifacts.get(href)
-            return read_artifact(directory, selected, href, artifact) if artifact else None
+            from .view_releases import select_release_details
+            selection = select_release_details(settings.release_root, klasse, "material")
+            return selection.read_artifact(href) if href in selection.artifacts else None
         path = Path(settings.webroot) / href
         return path.read_bytes() if path.stat().st_size <= MAX_BYTES else None
     except (OSError, ReleaseError):
